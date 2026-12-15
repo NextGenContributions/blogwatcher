@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulienTant/blogwatcher-cli/internal/model"
-	"github.com/JulienTant/blogwatcher-cli/internal/rss"
-	"github.com/JulienTant/blogwatcher-cli/internal/scraper"
-	"github.com/JulienTant/blogwatcher-cli/internal/storage"
+	"github.com/NextGenContributions/blogwatcher/internal/model"
+	"github.com/NextGenContributions/blogwatcher/internal/rss"
+	"github.com/NextGenContributions/blogwatcher/internal/scraper"
+	"github.com/NextGenContributions/blogwatcher/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 

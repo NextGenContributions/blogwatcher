@@ -1,25 +1,14 @@
-FROM alpine:3.21 AS certs
+FROM alpine:3.23 AS certs
 RUN apk add --no-cache ca-certificates
 
-# --- Pre-built binary (goreleaser: --target=release) ---
-FROM scratch AS release
-ARG TARGETPLATFORM
-COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY ${TARGETPLATFORM}/blogwatcher-cli /blogwatcher-cli
-VOLUME /data
-ENV BLOGWATCHER_DB=/data/blogwatcher-cli.db
-USER 65532:65532
-ENTRYPOINT ["/blogwatcher-cli"]
-
-# --- Build from source (default: docker build .) ---
-FROM alpine:3.21 AS builder
+FROM alpine:3.23 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 
 WORKDIR /src
 COPY go.mod go.sum ./
 
-# Install the exact Go version from go.mod, with checksum verification
+# Install the exact Go version from go.mod, with checksum verification.
 RUN GO_VERSION=$(grep '^go ' go.mod | awk '{print $2}') && \
     TARBALL="go${GO_VERSION}.${TARGETOS}-${TARGETARCH}.tar.gz" && \
     wget -q "https://dl.google.com/go/${TARBALL}" -O /tmp/go.tar.gz && \
@@ -32,12 +21,19 @@ ENV PATH="/usr/local/go/bin:${PATH}"
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /blogwatcher-cli ./cmd/blogwatcher-cli
+RUN VERSION="$(cat VERSION 2>/dev/null || echo dev)" && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+    -ldflags="-s -w -X github.com/NextGenContributions/blogwatcher/internal/version.Version=${VERSION}" \
+    -o /out/blogwatcher ./cmd/blogwatcher-server && \
+    mkdir -p /out/data && chown 65532:65532 /out/data
 
 FROM scratch
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=builder /blogwatcher-cli /blogwatcher-cli
+COPY --from=builder /out/blogwatcher /blogwatcher
+COPY --from=builder --chown=65532:65532 /out/data /data
 VOLUME /data
-ENV BLOGWATCHER_DB=/data/blogwatcher-cli.db
+ENV BLOGWATCHER_DB=/data/blogwatcher-cli.db \
+    BLOGWATCHER_LISTEN=:8080
+EXPOSE 8080
 USER 65532:65532
-ENTRYPOINT ["/blogwatcher-cli"]
+ENTRYPOINT ["/blogwatcher"]

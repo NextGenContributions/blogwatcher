@@ -1,138 +1,137 @@
-# blogwatcher-cli
+# blogwatcher
 
-Fork of [Hyaxia/blogwatcher](https://github.com/Hyaxia/blogwatcher).
+HTTP API service for tracking blogs, discovering new articles from RSS/Atom feeds (with HTML scraping fallback), and managing read/unread state.
 
-A Go CLI tool to track blog articles, detect new posts, and manage read/unread status. Supports both RSS/Atom feeds and HTML scraping as fallback.
+Forked from [JulienTant/blogwatcher-cli](https://github.com/JulienTant/blogwatcher-cli), itself a fork of [Hyaxia/blogwatcher](https://github.com/Hyaxia/blogwatcher). The original CLI commands and flags are preserved as HTTP endpoints and query parameters, and the SQLite database schema remains compatible with existing `blogwatcher-cli` databases.
 
 ## Features
 
--   **Dual Source Support** - Tries RSS feeds first, falls back to HTML scraping
--   **Automatic Feed Discovery** - Detects RSS/Atom URLs from blog homepages
--   **Read/Unread Management** - Track which articles you've read
--   **Blog Filtering** - View articles from specific blogs
--   **Duplicate Prevention** - Never tracks the same article twice
--   **Colored CLI Output** - User-friendly terminal interface
+-   **HTTP JSON API** — every CLI command is available as a versioned API endpoint under `/api/v1`
+-   **OpenAPI 3.1 schema** — served at `GET /openapi.json` so agents can discover and call the API
+-   **Dual source support** — tries RSS/Atom feeds first, falls back to HTML scraping when a selector is configured
+-   **Automatic feed discovery** — detects RSS/Atom URLs from blog homepages
+-   **Read/unread management** — track which articles you have read
+-   **Blog, category, and date filtering** — list articles with the same filters as the CLI
+-   **Duplicate prevention** — never tracks the same article twice
+-   **SQLite compatibility** — reads and migrates existing `blogwatcher-cli` tracking databases
+-   **Multi-arch container image** — Linux amd64 and arm64 published to GHCR
 
-## Installation
+## Quick start
+
+Run the service with Docker:
 
 ```bash
-# Install via go
-go install github.com/JulienTant/blogwatcher-cli/cmd/blogwatcher-cli@latest
-
-# Or build locally
-go build ./cmd/blogwatcher-cli
-
-# Or run via Docker
-docker run --rm -v blogwatcher-cli:/data ghcr.io/julientant/blogwatcher-cli
+docker run -d --name blogwatcher \
+  -p 8080:8080 \
+  -v blogwatcher-data:/data \
+  ghcr.io/nextgencontributions/blogwatcher:latest
 ```
 
-Pre-built binaries for Linux, macOS, and Windows are available on the [GitHub Releases](https://github.com/JulienTant/blogwatcher-cli/releases) page.
-
-## Usage
-
-### Adding Blogs
+Or build and run locally:
 
 ```bash
-# Add a blog (auto-discovers RSS feed)
-blogwatcher-cli add "My Favorite Blog" https://example.com/blog
-
-# Add with explicit feed URL
-blogwatcher-cli add "Tech Blog" https://techblog.com --feed-url https://techblog.com/rss.xml
-
-# Add with HTML scraping selector (for blogs without feeds)
-blogwatcher-cli add "No-RSS Blog" https://norss.com --scrape-selector "article h2 a"
+go build -o blogwatcher ./cmd/blogwatcher-server
+./blogwatcher --db ./blogwatcher-cli.db --listen :8080
 ```
 
-### Managing Blogs
+Then read the API schema:
 
 ```bash
-# List all tracked blogs
-blogwatcher-cli blogs
-
-# Remove a blog (and all its articles)
-blogwatcher-cli remove "My Favorite Blog"
-
-# Remove without confirmation
-blogwatcher-cli remove "My Favorite Blog" -y
+curl -s http://localhost:8080/openapi.json | jq .
 ```
 
-### Scanning for New Articles
+## Configuration
+
+| Flag | Environment variable | Default | Description |
+| --- | --- | --- | --- |
+| `--listen` | `BLOGWATCHER_LISTEN` | `:8080` | Address to listen on |
+| `--db` | `BLOGWATCHER_DB` | `~/.blogwatcher-cli/blogwatcher-cli.db` (container: `/data/blogwatcher-cli.db`) | Path to the SQLite database file |
+| `--unsafe-client` | `BLOGWATCHER_UNSAFE_CLIENT` | `false` | Disable SSRF protection (allow requests to private/loopback IPs) |
+| `--workers` | `BLOGWATCHER_WORKERS` | `8` | Default concurrent scan workers |
+
+## API overview
+
+All endpoints return JSON. The full OpenAPI 3.1 schema is available at `GET /openapi.json`. There is also `GET /healthz` for liveness checks and `GET /api/v1/version` for the running version.
+
+| CLI command | HTTP endpoint | Flags mapped to |
+| --- | --- | --- |
+| `add <name> <url> --feed-url --scrape-selector` | `POST /api/v1/blogs` | JSON body: `name`, `url`, `feed_url`, `scrape_selector` |
+| `blogs` | `GET /api/v1/blogs` | — |
+| `remove <name> --yes` | `DELETE /api/v1/blogs/{name}?yes=true` | `yes` query parameter (required) |
+| `scan [blog] --silent --workers N` | `POST /api/v1/scan` | `blog`, `silent`, `workers` query parameters |
+| `articles --all --blog --category --since --before` | `GET /api/v1/articles` | `all`, `blog`, `category`, `since`, `before` query parameters |
+| `read <id>` | `PUT /api/v1/articles/{id}/read` | — |
+| `unread <id>` | `DELETE /api/v1/articles/{id}/read` | — |
+| `read-all --blog --yes` | `POST /api/v1/articles/read-all` | `blog`, `yes` query parameters |
+| `import <file>` | `POST /api/v1/import` | `multipart/form-data` field `file` or raw XML body |
+
+### Examples
 
 ```bash
+# Add a blog (auto-discovers its feed)
+curl -sS -X POST http://localhost:8080/api/v1/blogs \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"My Blog","url":"https://example.com/blog"}'
+
 # Scan all blogs for new articles
-blogwatcher-cli scan
+curl -sS -X POST http://localhost:8080/api/v1/scan
 
-# Scan a specific blog
-blogwatcher-cli scan "Tech Blog"
+# List unread articles from one blog published since 2024-01-01
+curl -sS 'http://localhost:8080/api/v1/articles?blog=My%20Blog&since=2024-01-01'
+
+# Mark article 42 as read
+curl -sS -X PUT http://localhost:8080/api/v1/articles/42/read
+
+# Mark all unread articles as read (confirmation required)
+curl -sS -X POST 'http://localhost:8080/api/v1/articles/read-all?yes=true'
+
+# Remove a blog (confirmation required)
+curl -sS -X DELETE 'http://localhost:8080/api/v1/blogs/My%20Blog?yes=true'
+
+# Import an OPML file
+curl -sS -X POST http://localhost:8080/api/v1/import -F file=@subscriptions.opml
 ```
 
-### Viewing Articles
+### Behaviour notes
 
-```bash
-# List unread articles
-blogwatcher-cli articles
+-   Boolean query parameters accept `true`/`false` (or `1`/`0`).
+-   Confirmation flags from the CLI (`--yes`) are required query parameters for destructive operations: omitting `yes=true` returns `400 confirmation_required`. `read-all` succeeds without `yes=true` only when there are no unread articles.
+-   Date filters use `YYYY-MM-DD`, compare against `published_date`, treat `since` as inclusive and `before` as exclusive, and exclude articles without a publication date.
+-   `silent=true` on `/api/v1/scan` returns `{"status":"done"}`. A silent scan in which every blog fails returns `502 scan_failed`, matching the CLI's error exit; non-silent scans return per-blog results.
+-   `POST /api/v1/import` accepts either a multipart upload with a `file` field or a raw XML body, and skips duplicate or invalid feeds.
+-   Errors use the shape `{"error":{"code":"...","message":"..."}}` with stable error codes listed in the OpenAPI schema.
+-   Scanning order and response fields match the CLI: each article includes `blog_name`, and `categories` is always an array.
 
-# List all articles (including read)
-blogwatcher-cli articles --all
+## How it works
 
-# List articles from a specific blog
-blogwatcher-cli articles --blog "Tech Blog"
+### Scanning process
 
-# Filter articles by publication date
-blogwatcher-cli articles --since 2024-01-01          # Articles on or after Jan 1, 2024 (inclusive)
-blogwatcher-cli articles --before 2024-01-15         # Articles before Jan 15, 2024 (exclusive)
-blogwatcher-cli articles --since 2024-01-01 --before 2024-01-15  # Articles from Jan 1 up to but not including Jan 15
-```
+1. For each tracked blog, the scanner first attempts to parse the RSS/Atom feed.
+2. If no feed URL is configured, it tries to auto-discover one from the blog homepage.
+3. If RSS parsing fails and a `scrape_selector` is configured, it falls back to HTML scraping.
+4. New articles are saved to the database as unread.
+5. Already-tracked articles are skipped.
 
-Date filters use the `published_date` of articles and require the format `YYYY-MM-DD`. Articles without a publication date are excluded when date filters are applied.
+### Feed auto-discovery
 
-### Managing Read Status
-
-```bash
-# Mark an article as read (use article ID from articles list)
-blogwatcher-cli read 42
-
-# Mark an article as unread
-blogwatcher-cli unread 42
-
-# Mark all unread articles as read
-blogwatcher-cli read-all
-
-# Mark all unread articles as read for a blog (skip prompt)
-blogwatcher-cli read-all --blog "Tech Blog" --yes
-```
-
-## How It Works
-
-### Scanning Process
-
-1. For each tracked blog, blogwatcher-cli first attempts to parse the RSS/Atom feed
-2. If no feed URL is configured, it tries to auto-discover one from the blog homepage
-3. If RSS parsing fails and a `scrape_selector` is configured, it falls back to HTML scraping
-4. New articles are saved to the database as unread
-5. Already-tracked articles are skipped
-
-### Feed Auto-Discovery
-
-blogwatcher-cli searches for feeds in two ways:
+The service searches for feeds by:
 
 -   Looking for `<link rel="alternate">` tags with RSS/Atom types
 -   Checking common feed paths: `/feed`, `/rss`, `/feed.xml`, `/atom.xml`, etc.
 
-### HTML Scraping
+### HTML scraping
 
-When RSS isn't available, provide a CSS selector that matches article links:
+When RSS is not available, provide a CSS selector that matches article links:
 
-```bash
-# Example selectors
---scrape-selector "article h2 a"      # Links inside article h2 tags
---scrape-selector ".post-title a"     # Links with post-title class
---scrape-selector "#blog-posts a"     # Links inside blog-posts ID
+```text
+article h2 a      # Links inside article h2 tags
+.post-title a     # Links with post-title class
+#blog-posts a     # Links inside blog-posts ID
 ```
 
 ## Database
 
-blogwatcher-cli stores data in SQLite at `~/.blogwatcher-cli/blogwatcher-cli.db`.
+The service stores data in SQLite. The default path is `~/.blogwatcher-cli/blogwatcher-cli.db` (or `/data/blogwatcher-cli.db` in the container), matching existing `blogwatcher-cli` installations. Migrations run automatically on startup and preserve the existing schema.
 
 If upgrading from the original [Hyaxia/blogwatcher](https://github.com/Hyaxia/blogwatcher), migrate your existing database:
 
@@ -142,40 +141,40 @@ mv ~/.blogwatcher/blogwatcher.db ~/.blogwatcher-cli/blogwatcher-cli.db
 
 Tables:
 
--   **blogs** - Tracked blogs (name, URL, feed URL, scrape selector)
--   **articles** - Discovered articles (title, URL, dates, read status)
+-   **blogs** — tracked blogs (name, URL, feed URL, scrape selector)
+-   **articles** — discovered articles (title, URL, dates, read status, categories)
 
 ## Development
 
 ### Requirements
 
--   [mise](https://mise.jdx.dev/) (manages Go, golangci-lint, gotestsum, goreleaser)
+-   [mise](https://mise.jdx.dev/) (manages Go, golangci-lint, goimports, gotestsum)
 
 ```bash
 mise install
 ```
 
-### Running Tests
+### Running tests
 
 ```bash
 # Run all tests
 gotestsum -- ./...
 
-# Run e2e tests only
+# Run API end-to-end tests only
 gotestsum -- ./e2e/ -count=1
-
-# Update e2e expected output after intentional changes
-UPDATE_EXPECTED=1 go test ./e2e/ -run TestE2E/flags
 ```
 
-### Publishing
+### Versioning and releases
 
-Push a tag to trigger a release (binaries + Docker images to GHCR):
+The project follows [Semantic Versioning](https://semver.org/):
 
-```bash
-git tag vX.Y.Z
-git push origin vX.Y.Z
-```
+-   `patch` — routine security updates and dependency refreshes (automated weekly)
+-   `minor` — small fixes and compatible additions
+-   `major` — rare breaking changes
+
+`VERSION` is the source of truth; the OpenAPI schema's `info.version` and `CHANGELOG.md` are updated alongside it by `scripts/bump-version.py`. The release workflow (`.github/workflows/release.yml`) runs weekly on a schedule to refresh Go dependencies, run tests, bump the patch version, commit and tag `vX.Y.Z`, publish a multi-arch image with [docker-multiarch-template](https://github.com/NextGenContributions/docker-multiarch-template), and scan it with Trivy.
+
+To cut a minor or major release manually, run the `release` workflow with the desired `bump` input. The workflow creates the release commit, tag, image, and security scan in one run.
 
 ## License
 

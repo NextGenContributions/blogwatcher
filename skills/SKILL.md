@@ -1,104 +1,73 @@
 ---
-name: blogwatcher-cli
-description: Monitor blogs and RSS/Atom feeds for updates using the blogwatcher-cli tool.
-homepage: https://github.com/JulienTant/blogwatcher-cli
-metadata: {"clawdbot":{"emoji":"📰","requires":{"bins":["blogwatcher-cli"]},"install":[{"id":"go","kind":"go","module":"github.com/JulienTant/blogwatcher-cli/cmd/blogwatcher-cli@latest","bins":["blogwatcher-cli"],"label":"Install blogwatcher-cli (go)"},{"id":"docker","kind":"docker","image":"ghcr.io/julientant/blogwatcher-cli:latest","bins":["blogwatcher-cli"],"label":"Run via Docker"}]}}
+name: blogwatcher
+description: Track blogs and RSS/Atom feeds via the BlogWatcher HTTP API.
+homepage: https://github.com/NextGenContributions/blogwatcher
 ---
 
-# blogwatcher-cli
+# blogwatcher
 
-Track blog and RSS/Atom feed updates with the `blogwatcher-cli` tool. Supports automatic feed discovery, HTML scraping fallback, and read/unread article management.
+Use the BlogWatcher HTTP API to track blogs, scan RSS/Atom feeds (and HTML fallback), and manage unread/read articles. The service stores data in a SQLite database compatible with the original `blogwatcher-cli` databases.
 
-## Install
+## Endpoint and schema discovery
 
-- Go: `go install github.com/JulienTant/blogwatcher-cli/cmd/blogwatcher-cli@latest`
-- Docker: `docker run --rm -v blogwatcher-cli:/data ghcr.io/julientant/blogwatcher-cli`
-- Binary (Linux amd64): `curl -sL https://github.com/JulienTant/blogwatcher-cli/releases/latest/download/blogwatcher-cli_linux_amd64.tar.gz | tar xz -C /usr/local/bin blogwatcher-cli`
-- Binary (Linux arm64): `curl -sL https://github.com/JulienTant/blogwatcher-cli/releases/latest/download/blogwatcher-cli_linux_arm64.tar.gz | tar xz -C /usr/local/bin blogwatcher-cli`
-- Binary (macOS Apple Silicon): `curl -sL https://github.com/JulienTant/blogwatcher-cli/releases/latest/download/blogwatcher-cli_darwin_arm64.tar.gz | tar xz -C /usr/local/bin blogwatcher-cli`
-- Binary (macOS Intel): `curl -sL https://github.com/JulienTant/blogwatcher-cli/releases/latest/download/blogwatcher-cli_darwin_amd64.tar.gz | tar xz -C /usr/local/bin blogwatcher-cli`
-- All binaries: [GitHub Releases](https://github.com/JulienTant/blogwatcher-cli/releases)
+- Base URL: `$BLOGWATCHER_API_URL` (for example `http://blogwatcher:8080`).
+- Always read the live OpenAPI 3.1 schema first: `GET $BLOGWATCHER_API_URL/openapi.json`.
+- Health: `GET /healthz` → `{"status":"ok"}`.
+- Version: `GET /api/v1/version` → `{"version":"1.0.0"}`.
 
-## Quick start
+## Endpoints
 
-- `blogwatcher-cli --help`
+All responses are JSON. Errors are `{"error":{"code":"...","message":"..."}}`.
 
-## Common commands
+- Add a blog: `POST /api/v1/blogs`
+  Body: `{"name":"My Blog","url":"https://example.com","feed_url":"https://example.com/feed.xml","scrape_selector":"article h2 a"}` (only `name` and `url` required).
+- List blogs: `GET /api/v1/blogs`
+- Remove a blog: `DELETE /api/v1/blogs/{name}?yes=true` (`yes=true` required; omit it and the API returns `400 confirmation_required`).
+- Scan all blogs: `POST /api/v1/scan`
+  Single blog: `POST /api/v1/scan?blog=My%20Blog`
+  Options: `silent=true` returns `{"status":"done"}`, `workers=N` (default 8).
+- List unread articles: `GET /api/v1/articles`
+  Options: `all=true`, `blog=My%20Blog`, `category=Engineering`, `since=YYYY-MM-DD` (inclusive), `before=YYYY-MM-DD` (exclusive).
+- Mark an article read: `PUT /api/v1/articles/{id}/read`
+- Mark an article unread: `DELETE /api/v1/articles/{id}/read`
+- Mark all unread articles read: `POST /api/v1/articles/read-all?yes=true` (optionally `blog=My%20Blog`; `yes=true` is required when unread articles exist).
+- Import OPML: `POST /api/v1/import`
+  Either multipart form with a `file` field (`-F file=@subscriptions.opml`) or raw XML body.
 
-- Add a blog: `blogwatcher-cli add "My Blog" https://example.com`
-- Add with explicit feed: `blogwatcher-cli add "My Blog" https://example.com --feed-url https://example.com/feed.xml`
-- Add with scraping: `blogwatcher-cli add "My Blog" https://example.com --scrape-selector "article h2 a"`
-- List blogs: `blogwatcher-cli blogs`
-- Scan for updates: `blogwatcher-cli scan`
-- Scan one blog: `blogwatcher-cli scan "My Blog"`
-- List unread articles: `blogwatcher-cli articles`
-- List all articles: `blogwatcher-cli articles --all`
-- Filter by blog: `blogwatcher-cli articles --blog "My Blog"`
-- Mark an article read: `blogwatcher-cli read 1`
-- Mark an article unread: `blogwatcher-cli unread 1`
-- Mark all articles read: `blogwatcher-cli read-all`
-- Mark all read for a blog: `blogwatcher-cli read-all --blog "My Blog" --yes`
-- Remove a blog: `blogwatcher-cli remove "My Blog" --yes`
-- Import blogs from OPML: `blogwatcher-cli import subscriptions.opml`
-- Filter by category: `blogwatcher-cli articles --category "Engineering"`
-- Filter by date: `blogwatcher-cli articles --since 2024-01-01 --before 2024-02-01` (`--since` inclusive, `--before` exclusive, both `YYYY-MM-DD`)
+## Examples
 
-## Environment variables
+```bash
+# Add a blog with auto-discovered feed
+curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/blogs" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"xkcd","url":"https://xkcd.com"}'
 
-All flags can be set via environment variables with the `BLOGWATCHER_` prefix:
+# Scan all blogs
+curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/scan"
 
-- `BLOGWATCHER_DB` - Path to SQLite database file
-- `BLOGWATCHER_WORKERS` - Number of concurrent scan workers (default: 8)
-- `BLOGWATCHER_SILENT` - Only output "scan done" when scanning
-- `BLOGWATCHER_YES` - Skip confirmation prompts
-- `BLOGWATCHER_CATEGORY` - Filter articles by category
-- `BLOGWATCHER_SINCE` - Filter articles published on or after `YYYY-MM-DD`
-- `BLOGWATCHER_BEFORE` - Filter articles published before `YYYY-MM-DD`
+# List unread articles from one blog
+curl -sS "$BLOGWATCHER_API_URL/api/v1/articles?blog=xkcd"
 
-## Example output
+# Mark article 42 as read
+curl -sS -X PUT "$BLOGWATCHER_API_URL/api/v1/articles/42/read"
 
-```
-$ blogwatcher-cli blogs
-Tracked blogs (1):
+# Mark all unread articles from a blog as read
+curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/articles/read-all?blog=xkcd&yes=true"
 
-  xkcd
-    URL: https://xkcd.com
-    Feed: https://xkcd.com/atom.xml
-    Last scanned: 2026-04-03 10:30
-```
-
-```
-$ blogwatcher-cli scan
-Scanning 1 blog(s)...
-
-  xkcd
-    Source: RSS | Found: 4 | New: 4
-
-Found 4 new article(s) total!
-```
-
-```
-$ blogwatcher-cli articles
-Unread articles (2):
-
-  [1] [new] Barrel - Part 13
-       Blog: xkcd
-       URL: https://xkcd.com/3095/
-       Published: 2026-04-02
-       Categories: Comics, Science
-
-  [2] [new] Volcano Fact
-       Blog: xkcd
-       URL: https://xkcd.com/3094/
-       Published: 2026-04-01
-       Categories: Comics
+# Import an OPML file
+curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/import" -F file=@subscriptions.opml
 ```
 
 ## Notes
 
-- Import blogs in bulk from OPML files exported by Feedly, Inoreader, NewsBlur, etc.
-- Categories from RSS/Atom feeds are stored and can be used to filter articles.
-- blogwatcher-cli auto-discovers RSS/Atom feeds from blog homepages when no `--feed-url` is provided.
-- If RSS fails and `--scrape-selector` is configured, it falls back to HTML scraping.
-- Database is stored at `~/.blogwatcher-cli/blogwatcher-cli.db` by default (override with `--db` or `BLOGWATCHER_DB`).
-- Use `blogwatcher-cli <command> --help` to discover all flags and options.
+- Boolean query parameters accept `true`/`false` (or `1`/`0`).
+- `DELETE /api/v1/blogs/{name}` and `POST /api/v1/articles/read-all` require `yes=true`, mirroring the CLI's `--yes` flag.
+- `silent=true` on `/api/v1/scan` returns only `{"status":"done"}`; a silent scan where every blog fails returns `502 scan_failed`.
+- Non-silent scans return `{"results":[{"blog_name":"...","new_articles":0,"total_found":3,"source":"rss","error":"..."}],"total_new":0,"succeeded":1,"failed":0}`. `source` is `rss`, `scraper`, or `none`.
+- Article objects include `blog_name`; `categories` is always an array (possibly empty).
+- Date filters require `YYYY-MM-DD` and exclude articles without `published_date`.
+- Articles are saved unread; existing article URLs are never duplicated.
+- RSS/Atom is tried first, then auto-discovery from the blog homepage; if RSS fails and `scrape_selector` is set, HTML scraping is used as a fallback.
+- Run the service with Docker: `docker run -d -p 8080:8080 -v blogwatcher-data:/data ghcr.io/nextgencontributions/blogwatcher:latest`.
+- Environment: `BLOGWATCHER_LISTEN` (default `:8080`), `BLOGWATCHER_DB` (default `/data/blogwatcher-cli.db` in the container), `BLOGWATCHER_UNSAFE_CLIENT`, `BLOGWATCHER_WORKERS`.
+- The database is compatible with existing `blogwatcher-cli` databases (`~/.blogwatcher-cli/blogwatcher-cli.db`), so a mounted volume can be reused as-is.

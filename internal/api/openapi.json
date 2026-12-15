@@ -1,0 +1,1153 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BlogWatcher API",
+    "description": "HTTP API replacement for blogwatcher-cli. Tracks blogs and RSS/Atom feeds, discovers new articles, and manages read/unread state using a SQLite database compatible with blogwatcher-cli.",
+    "version": "1.0.0",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "name": "system"
+    },
+    {
+      "name": "blogs"
+    },
+    {
+      "name": "scanning"
+    },
+    {
+      "name": "articles"
+    },
+    {
+      "name": "import"
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": [
+          "system"
+        ],
+        "summary": "Liveness probe",
+        "responses": {
+          "200": {
+            "description": "Server is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenAPI",
+        "tags": [
+          "system"
+        ],
+        "summary": "OpenAPI 3.1 JSON schema for this API",
+        "responses": {
+          "200": {
+            "description": "OpenAPI document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/version": {
+      "get": {
+        "operationId": "getVersion",
+        "tags": [
+          "system"
+        ],
+        "summary": "Running server version",
+        "responses": {
+          "200": {
+            "description": "Version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/blogs": {
+      "get": {
+        "operationId": "listBlogs",
+        "tags": [
+          "blogs"
+        ],
+        "summary": "List all tracked blogs",
+        "responses": {
+          "200": {
+            "description": "Tracked blogs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlogListResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addBlog",
+        "tags": [
+          "blogs"
+        ],
+        "summary": "Add a blog to track",
+        "description": "Equivalent to `blogwatcher-cli add <name> <url> [--feed-url ...] [--scrape-selector ...]`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddBlogRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Blog created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Blog already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/blogs/{name}": {
+      "delete": {
+        "operationId": "removeBlog",
+        "tags": [
+          "blogs"
+        ],
+        "summary": "Remove a blog and all its articles",
+        "description": "Equivalent to `blogwatcher-cli remove <name> --yes`. The `yes=true` query parameter is required, mirroring the CLI confirmation flag.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Blog name",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "yes",
+            "in": "query",
+            "required": true,
+            "description": "Must be true; otherwise the API returns 400 confirmation_required.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Blog removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoveBlogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scan": {
+      "post": {
+        "operationId": "scanBlogs",
+        "tags": [
+          "scanning"
+        ],
+        "summary": "Scan all blogs or one blog for new articles",
+        "description": "Equivalent to `blogwatcher-cli scan [blog_name] [--silent] [--workers N]`. Pass `blog` to scan a single blog. When `silent=true`, a successful scan returns only `{\"status\":\"done\"}` and an all-blogs scan where every blog fails returns 502 scan_failed.",
+        "parameters": [
+          {
+            "name": "blog",
+            "in": "query",
+            "required": false,
+            "description": "Scan only this blog name",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "silent",
+            "in": "query",
+            "required": false,
+            "description": "Return only a minimal completion response",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "workers",
+            "in": "query",
+            "required": false,
+            "description": "Concurrent workers when scanning all blogs",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024,
+              "default": 8
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scan results or silent completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ScanResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ScanSilentResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream scan failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/articles": {
+      "get": {
+        "operationId": "listArticles",
+        "tags": [
+          "articles"
+        ],
+        "summary": "List unread or all articles",
+        "description": "Equivalent to `blogwatcher-cli articles [--all] [--blog NAME] [--category CATEGORY] [--since YYYY-MM-DD] [--before YYYY-MM-DD]`. Date filters apply to published_date; since is inclusive and before is exclusive. Articles without a published_date are excluded when a date filter is applied.",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "description": "Include read articles",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "blog",
+            "in": "query",
+            "required": false,
+            "description": "Filter by blog name",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "Filter by category (case-insensitive exact element match)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Published on or after YYYY-MM-DD",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Published before YYYY-MM-DD",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Articles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/articles/read-all": {
+      "post": {
+        "operationId": "markAllArticlesRead",
+        "tags": [
+          "articles"
+        ],
+        "summary": "Mark all unread articles as read",
+        "description": "Equivalent to `blogwatcher-cli read-all [--blog NAME] [--yes]`. `yes=true` is required when at least one unread article would be marked; when there are no unread articles the call succeeds with marked_count 0.",
+        "parameters": [
+          {
+            "name": "blog",
+            "in": "query",
+            "required": false,
+            "description": "Only mark articles from this blog",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "yes",
+            "in": "query",
+            "required": false,
+            "description": "Confirm the bulk update",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Articles marked as read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadAllResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/articles/{id}/read": {
+      "put": {
+        "operationId": "markArticleRead",
+        "tags": [
+          "articles"
+        ],
+        "summary": "Mark an article as read",
+        "description": "Equivalent to `blogwatcher-cli read <article_id>`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Article ID",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Article read status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "markArticleUnread",
+        "tags": [
+          "articles"
+        ],
+        "summary": "Mark an article as unread",
+        "description": "Equivalent to `blogwatcher-cli unread <article_id>`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Article ID",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Article read status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import": {
+      "post": {
+        "operationId": "importOPML",
+        "tags": [
+          "import"
+        ],
+        "summary": "Import blogs from an OPML document",
+        "description": "Equivalent to `blogwatcher-cli import <file>`. Submit the OPML document either as multipart/form-data with a `file` field or as a raw XML request body. Duplicate or invalid feeds are skipped.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "application/xml": {
+              "schema": {
+                "type": "string"
+              }
+            },
+            "text/xml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Import summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, parameter, or confirmation missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Blog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "url",
+          "feed_url",
+          "scrape_selector",
+          "last_scanned"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "feed_url": {
+            "type": "string"
+          },
+          "scrape_selector": {
+            "type": "string"
+          },
+          "last_scanned": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "Article": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "blog_id",
+          "title",
+          "url",
+          "published_date",
+          "discovered_date",
+          "is_read",
+          "categories",
+          "blog_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "blog_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "published_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "discovered_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blog_name": {
+            "type": "string"
+          }
+        }
+      },
+      "AddBlogRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique blog name"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Blog homepage URL (http or https)"
+          },
+          "feed_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Optional RSS/Atom feed URL; auto-discovered when empty"
+          },
+          "scrape_selector": {
+            "type": "string",
+            "description": "Optional CSS selector for HTML scraping fallback"
+          }
+        }
+      },
+      "BlogResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "blog"
+        ],
+        "properties": {
+          "blog": {
+            "$ref": "#/components/schemas/Blog"
+          }
+        }
+      },
+      "BlogListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "blogs",
+          "count"
+        ],
+        "properties": {
+          "blogs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Blog"
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "RemoveBlogResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "removed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ScanResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "blog_name",
+          "new_articles",
+          "total_found",
+          "source"
+        ],
+        "properties": {
+          "blog_name": {
+            "type": "string"
+          },
+          "new_articles": {
+            "type": "integer"
+          },
+          "total_found": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "rss",
+              "scraper",
+              "none"
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "ScanResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "results",
+          "total_new",
+          "succeeded",
+          "failed"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScanResult"
+            }
+          },
+          "total_new": {
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "ScanSilentResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "done"
+          }
+        }
+      },
+      "ArticleListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "articles",
+          "count"
+        ],
+        "properties": {
+          "articles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Article"
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "ArticleStatusResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "article",
+          "status",
+          "changed"
+        ],
+        "properties": {
+          "article": {
+            "$ref": "#/components/schemas/Article"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "marked",
+              "already_read",
+              "marked_unread",
+              "already_unread"
+            ]
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ReadAllResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "marked_count",
+          "articles"
+        ],
+        "properties": {
+          "marked_count": {
+            "type": "integer"
+          },
+          "articles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Article"
+            }
+          }
+        }
+      },
+      "ImportResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "imported",
+          "skipped"
+        ],
+        "properties": {
+          "imported": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          }
+        }
+      },
+      "VersionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable error code",
+            "enum": [
+              "invalid_request",
+              "invalid_parameter",
+              "invalid_date",
+              "invalid_article_id",
+              "invalid_url",
+              "invalid_opml",
+              "confirmation_required",
+              "blog_not_found",
+              "blog_already_exists",
+              "article_not_found",
+              "scan_failed",
+              "request_too_large",
+              "not_found",
+              "internal_error"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,10 +1,9 @@
 .git
 .github
 .claude
-*.md
-LICENSE
-Dockerfile
-.dockerignore
-.goreleaser.yaml
-.golangci.yml
-mise.toml
+.hermes
+*.db
+*.db-shm
+*.db-wal
+bin
+dist

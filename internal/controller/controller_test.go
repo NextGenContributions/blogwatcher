@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JulienTant/blogwatcher-cli/internal/model"
-	"github.com/JulienTant/blogwatcher-cli/internal/storage"
+	"github.com/NextGenContributions/blogwatcher/internal/model"
+	"github.com/NextGenContributions/blogwatcher/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

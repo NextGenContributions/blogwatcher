@@ -1,52 +1,152 @@
 name: release
 
 on:
-  push:
-    branches: [main]
-    tags:
-      - "v*"
+  schedule:
+    # Weekly dependency refresh and patch release (Monday 04:00 UTC).
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: SemVer component to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      update-dependencies:
+        description: Run `go get -u ./... && go mod tidy` before releasing
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+      major_minor: ${{ steps.bump.outputs.major_minor }}
     steps:
+      - name: Validate release request
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in pull_request*|merge_group) echo "::error::Untrusted event"; exit 1;; esac
+          case "$REF" in refs/heads/*) ;; *) echo "::error::Release requires a branch ref"; exit 1;; esac
+
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
 
-      - name: Set up mise
-        uses: jdx/mise-action@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Run GoReleaser (release)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Configure git identity
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          NOTES="docs/release-notes/${TAG}.md"
-          if [ -f "$NOTES" ]; then
-            goreleaser release --clean --release-notes "$NOTES"
-          else
-            goreleaser release --clean
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Run GoReleaser (snapshot)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        run: goreleaser release --snapshot --clean
+      - name: Set up mise
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
+
+      - name: Update Go dependencies
+        if: ${{ github.event_name == 'schedule' || inputs.update-dependencies }}
+        run: |
+          set -euo pipefail
+          go get -u ./...
+          go mod tidy
+          go build ./...
+          go test ./...
+
+      - name: Commit dependency updates
+        if: ${{ github.event_name == 'schedule' || inputs.update-dependencies }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain -- go.mod go.sum)" ]; then
+            git add go.mod go.sum
+            git commit -m "chore(deps): update Go dependencies"
+            git push origin "HEAD:${{ github.ref_name }}"
+          else
+            echo "go.mod and go.sum already up to date"
+          fi
+
+      - name: Bump version and tag
+        id: bump
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP: ${{ github.event_name == 'schedule' && 'patch' || inputs.bump }}
+        run: |
+          set -euo pipefail
+          git fetch origin "${{ github.ref_name }}"
+          git rebase "origin/${{ github.ref_name }}"
+          python3 scripts/bump-version.py --bump "$BUMP"
+          version="$(cat VERSION)"
+          tag="v${version}"
+          sha="$(git rev-parse HEAD)"
+          major_minor="${version%.*}"
+          git push --atomic origin "HEAD:${{ github.ref_name }}" "refs/tags/${tag}"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "sha=$sha"
+            echo "major_minor=$major_minor"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    with:
+      ref: ${{ needs.release.outputs.sha }}
+      tags: |
+        type=raw,value=${{ needs.release.outputs.version }}
+        type=raw,value=${{ needs.release.outputs.major_minor }}
+        type=raw,value=latest
+      test-command: |
+        set -euo pipefail
+        cid="$(docker run -d -p 127.0.0.1::8080 "$IMAGE")"
+        trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+        addr="$(docker port "$cid" 8080/tcp | head -n1)"
+        health=""
+        for _ in $(seq 1 30); do
+          if health="$(curl -fsS "http://${addr}/healthz" 2>/dev/null)"; then
+            break
+          fi
+          sleep 0.5
+        done
+        case "$health" in
+          *'"status":"ok"'*) ;;
+          *) echo "unexpected health response: $health"; exit 1 ;;
+        esac
+        version_json="$(curl -fsS "http://${addr}/api/v1/version")"
+        expected_version="${{ needs.release.outputs.version }}"
+        case "$version_json" in
+          *"\"version\":\"${expected_version}\""*) ;;
+          *) echo "unexpected version response: $version_json (expected $expected_version)"; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          "$EXPECTED_MACHINE") ;;
+          *) echo "runner architecture mismatch: $(uname -m) != $EXPECTED_MACHINE"; exit 1 ;;
+        esac
+        echo "smoke test passed on $PLATFORM: $health $version_json"
+
+  security:
+    needs: [release, publish]
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@v1
+    with:
+      image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+    secrets:
+      slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}

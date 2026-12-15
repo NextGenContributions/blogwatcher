@@ -10,10 +10,10 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/JulienTant/blogwatcher-cli/internal/model"
-	"github.com/JulienTant/blogwatcher-cli/internal/rss"
-	"github.com/JulienTant/blogwatcher-cli/internal/scraper"
-	"github.com/JulienTant/blogwatcher-cli/internal/storage"
+	"github.com/NextGenContributions/blogwatcher/internal/model"
+	"github.com/NextGenContributions/blogwatcher/internal/rss"
+	"github.com/NextGenContributions/blogwatcher/internal/scraper"
+	"github.com/NextGenContributions/blogwatcher/internal/storage"
 )
 
 const (

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulienTant/blogwatcher-cli/internal/model"
-	"github.com/JulienTant/blogwatcher-cli/internal/opml"
-	"github.com/JulienTant/blogwatcher-cli/internal/storage"
+	"github.com/NextGenContributions/blogwatcher/internal/model"
+	"github.com/NextGenContributions/blogwatcher/internal/opml"
+	"github.com/NextGenContributions/blogwatcher/internal/storage"
 )
 
 type BlogNotFoundError struct {

@@ -10,8 +10,8 @@ import (
 	sq "github.com/Masterminds/squirrel"
 	"github.com/stretchr/testify/require"
 
-	"github.com/JulienTant/blogwatcher-cli/internal/model"
-	"github.com/JulienTant/blogwatcher-cli/internal/storage/migrations"
+	"github.com/NextGenContributions/blogwatcher/internal/model"
+	"github.com/NextGenContributions/blogwatcher/internal/storage/migrations"
 )
 
 func TestDatabaseCreatesFileAndCRUD(t *testing.T) {

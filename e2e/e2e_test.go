@@ -1,19 +1,21 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,8 +29,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
 		os.Exit(1)
 	}
-	binaryPath = filepath.Join(tmp, "blogwatcher-cli")
-	cmd := exec.CommandContext(context.Background(), "go", "build", "-o", binaryPath, "../cmd/blogwatcher-cli")
+	binaryPath = filepath.Join(tmp, "blogwatcher-server")
+	cmd := exec.CommandContext(context.Background(), "go", "build", "-o", binaryPath, "../cmd/blogwatcher-server")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -41,179 +43,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "cleanup temp dir: %v\n", err)
 	}
 	os.Exit(code)
-}
-
-// cliOpts builds args and env depending on the config mode ("flags" or "env").
-type cliOpts struct {
-	mode   string // "flags" or "env"
-	dbPath string
-}
-
-// run executes the CLI binary. Positional args go in args. Named options go in
-// opts as "key=value" pairs — they become --key value in flag mode, or
-// BLOGWATCHER_KEY=value env vars in env mode.
-func (c *cliOpts) run(t *testing.T, args []string, opts map[string]string) (stdout, stderr string, exitCode int) {
-	t.Helper()
-
-	var cmdArgs []string
-	var extraEnv []string
-
-	// Persistent flags / env vars.
-	if c.mode == "flags" {
-		cmdArgs = append(cmdArgs, "--db", c.dbPath, "--unsafe-client")
-	} else {
-		extraEnv = append(extraEnv, "BLOGWATCHER_DB="+c.dbPath, "BLOGWATCHER_UNSAFE_CLIENT=true")
-	}
-
-	// Positional args first (includes the subcommand name).
-	cmdArgs = append(cmdArgs, args...)
-
-	// Named options go after positional args so subcommand flags work.
-	for k, v := range opts {
-		if c.mode == "flags" {
-			cmdArgs = append(cmdArgs, "--"+k)
-			if v != "" {
-				cmdArgs = append(cmdArgs, v)
-			}
-		} else {
-			envKey := "BLOGWATCHER_" + strings.ToUpper(strings.ReplaceAll(k, "-", "_"))
-			if v == "" {
-				v = "true" // boolean flags
-			}
-			extraEnv = append(extraEnv, envKey+"="+v)
-		}
-	}
-
-	cmd := exec.CommandContext(context.Background(), binaryPath, cmdArgs...)
-	cmd.Env = append(os.Environ(), append(extraEnv, "NO_COLOR=1")...)
-	var outBuf, errBuf strings.Builder
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err := cmd.Run()
-	code := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			t.Fatalf("exec error: %v", err)
-		}
-	}
-	return outBuf.String(), errBuf.String(), code
-}
-
-func (c *cliOpts) ok(t *testing.T, args []string, opts map[string]string) string {
-	t.Helper()
-	stdout, stderr, code := c.run(t, args, opts)
-	require.Equal(t, 0, code, "expected exit 0\nargs: %v\nstdout:\n%s\nstderr:\n%s", args, stdout, stderr)
-	return stdout
-}
-
-func (c *cliOpts) fail(t *testing.T, args []string, opts map[string]string) (string, string) {
-	t.Helper()
-	stdout, stderr, code := c.run(t, args, opts)
-	require.NotEqual(t, 0, code, "expected non-zero exit\nargs: %v\nstdout:\n%s", args, stdout)
-	return stdout, stderr
-}
-
-// normalize replaces dynamic values with stable placeholders and sorts
-// article blocks so output is deterministic regardless of scan order.
-func normalize(s, baseURL string) string {
-	s = strings.ReplaceAll(s, baseURL, "{{SERVER}}")
-	s = regexp.MustCompile(`\[(\d+)\]`).ReplaceAllString(s, "[ID]")
-	s = regexp.MustCompile(`Last scanned: \d{4}-\d{2}-\d{2} \d{2}:\d{2}`).ReplaceAllString(s, "Last scanned: {{TIMESTAMP}}")
-	s = regexp.MustCompile(`Marked article \d+`).ReplaceAllString(s, "Marked article ID")
-	s = regexp.MustCompile(`Article \d+ is`).ReplaceAllString(s, "Article ID is")
-	s = regexp.MustCompile(`Article \d+ not`).ReplaceAllString(s, "Article ID not")
-	s = sortArticleBlocks(s)
-	return s
-}
-
-// sortArticleBlocks detects article listing output (blocks starting with
-// "  [ID]") and sorts them alphabetically by title so the comparison is
-// stable regardless of insertion order.
-func sortArticleBlocks(s string) string {
-	lines := strings.Split(s, "\n")
-
-	// Find runs of article blocks. Each block starts with "  [ID]" and
-	// continues with "       " indented detail lines + a blank separator.
-	type block struct {
-		lines []string
-		key   string // the title line for sorting
-	}
-
-	var result []string
-	var blocks []block
-	var cur []string
-	inArticles := false
-
-	// normalizeBlock strips trailing blank lines and adds exactly one.
-	normalizeBlock := func(lines []string) []string {
-		for len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		return append(lines, "")
-	}
-
-	flushBlocks := func() {
-		if len(blocks) == 0 {
-			return
-		}
-		sort.Slice(blocks, func(i, j int) bool {
-			return blocks[i].key < blocks[j].key
-		})
-		for _, b := range blocks {
-			result = append(result, normalizeBlock(b.lines)...)
-		}
-		blocks = nil
-	}
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "  [ID]") {
-			inArticles = true
-			// Start a new article block.
-			if len(cur) > 0 {
-				blocks = append(blocks, block{lines: cur, key: cur[0]})
-			}
-			cur = []string{line}
-		} else if inArticles && (strings.HasPrefix(line, "       ") || line == "") {
-			cur = append(cur, line)
-		} else {
-			// End of article listing.
-			if len(cur) > 0 {
-				blocks = append(blocks, block{lines: cur, key: cur[0]})
-				cur = nil
-			}
-			flushBlocks()
-			inArticles = false
-			result = append(result, line)
-		}
-	}
-	if len(cur) > 0 {
-		blocks = append(blocks, block{lines: cur, key: cur[0]})
-	}
-	flushBlocks()
-
-	return strings.Join(result, "\n")
-}
-
-// checkOutput compares normalized output against expected/<name>.txt.
-// With UPDATE_EXPECTED=1, writes actual output to disk instead.
-func checkOutput(t *testing.T, name string, raw string, baseURL string) {
-	t.Helper()
-	actual := normalize(raw, baseURL)
-	path := filepath.Join("expected", name+".txt")
-
-	if os.Getenv("UPDATE_EXPECTED") == "1" {
-		err := os.WriteFile(path, []byte(actual), 0644)
-		require.NoError(t, err)
-		return
-	}
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "missing expected file: %s (run with UPDATE_EXPECTED=1 to generate)", path)
-	assert.Equal(t, string(data), actual, "output mismatch for %s\nRun with UPDATE_EXPECTED=1 to update", name)
 }
 
 // startTestServer serves real RSS/Atom/HTML fixtures from testdata/.
@@ -237,12 +66,10 @@ func startTestServer(t *testing.T) string {
 	goHTML := []byte(strings.ReplaceAll(string(goHTMLTemplate), "{{FEED_URL}}", baseURL+"/go/feed.atom"))
 
 	mux := http.NewServeMux()
-
 	writeOrFail := func(w http.ResponseWriter, data []byte) {
 		_, err := w.Write(data)
 		assert.NoError(t, err, "write response")
 	}
-
 	mux.HandleFunc("/go/feed.atom", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/atom+xml")
 		writeOrFail(w, atomFeed)
@@ -278,349 +105,358 @@ func startTestServer(t *testing.T) string {
 		writeOrFail(w, rustHTML)
 	})
 
-	go func() {
-		err := http.Serve(listener, mux)
-		if !errors.Is(err, net.ErrClosed) {
-			assert.NoError(t, err, "http.Serve")
-		}
-	}()
-	t.Cleanup(func() {
-		err := listener.Close()
-		if !errors.Is(err, net.ErrClosed) {
-			assert.NoError(t, err, "listener.Close")
-		}
-	})
-
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Listener = listener
+	srv.Start()
+	t.Cleanup(srv.Close)
 	return baseURL
 }
 
-func TestE2E(t *testing.T) {
-	baseURL := startTestServer(t)
+type apiClient struct {
+	t       *testing.T
+	baseURL string
+}
 
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
+func (c *apiClient) request(method, path string, body io.Reader, contentType string) (int, []byte) {
+	c.t.Helper()
+	req, err := http.NewRequestWithContext(c.t.Context(), method, c.baseURL+path, body)
+	require.NoError(c.t, err)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(c.t, err)
+	defer func() {
+		require.NoError(c.t, resp.Body.Close())
+	}()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(c.t, err)
+	return resp.StatusCode, data
+}
 
-			// ── Add blogs ──
-			out := c.ok(t, []string{"add", "go-blog", baseURL + "/go/"}, map[string]string{
-				"feed-url": baseURL + "/go/feed.atom",
-			})
-			checkOutput(t, "01_add_go_blog", out, baseURL)
+func (c *apiClient) json(method, path string, body any) (int, []byte) {
+	c.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(c.t, err)
+		reader = bytes.NewReader(raw)
+	}
+	return c.request(method, path, reader, "application/json")
+}
 
-			out = c.ok(t, []string{"add", "github-blog", baseURL + "/github/"}, nil)
-			checkOutput(t, "02_add_github_blog", out, baseURL)
-
-			out = c.ok(t, []string{"add", "rust-blog", baseURL + "/rust/"}, map[string]string{
-				"scrape-selector": ".post-list td a[href]",
-			})
-			checkOutput(t, "03_add_rust_blog", out, baseURL)
-
-			// ── Duplicate add fails ──
-			_, stderr := c.fail(t, []string{"add", "go-blog", "http://other.example.com"}, nil)
-			checkOutput(t, "04_add_duplicate_name", stderr, baseURL)
-
-			_, stderr = c.fail(t, []string{"add", "other-name", baseURL + "/go/"}, nil)
-			checkOutput(t, "05_add_duplicate_url", stderr, baseURL)
-
-			// ── List blogs ──
-			out = c.ok(t, []string{"blogs"}, nil)
-			checkOutput(t, "06_blogs", out, baseURL)
-
-			// ── Scan all ──
-			out = c.ok(t, []string{"scan"}, nil)
-			checkOutput(t, "07_scan_all", out, baseURL)
-
-			// ── Scan single (no new) ──
-			out = c.ok(t, []string{"scan", "go-blog"}, nil)
-			checkOutput(t, "08_scan_single_no_new", out, baseURL)
-
-			// ── Scan nonexistent blog ──
-			_, stderr = c.fail(t, []string{"scan", "nope"}, nil)
-			checkOutput(t, "09_scan_nonexistent", stderr, baseURL)
-
-			// ── Scan silent ──
-			out = c.ok(t, []string{"scan"}, map[string]string{"silent": ""})
-			checkOutput(t, "10_scan_silent", out, baseURL)
-
-			// ── Scan with workers ──
-			c.ok(t, []string{"scan"}, map[string]string{"workers": "1"})
-
-			// ── Articles (unread) ──
-			out = c.ok(t, []string{"articles"}, nil)
-			checkOutput(t, "11_articles_unread", out, baseURL)
-
-			// ── Articles filtered by blog ──
-			out = c.ok(t, []string{"articles"}, map[string]string{"blog": "go-blog"})
-			checkOutput(t, "12_articles_filter_blog", out, baseURL)
-
-			// ── Articles filtered by category ──
-			out = c.ok(t, []string{"articles"}, map[string]string{"category": "Engineering"})
-			checkOutput(t, "12b_articles_filter_category", out, baseURL)
-
-			// ── Read / unread cycle ──
-			articlesOut := c.ok(t, []string{"articles"}, nil)
-			id := extractFirstID(t, articlesOut)
-
-			out = c.ok(t, []string{"read", id}, nil)
-			checkOutput(t, "13_read_article", out, baseURL)
-
-			out = c.ok(t, []string{"read", id}, nil)
-			checkOutput(t, "14_read_already_read", out, baseURL)
-
-			out = c.ok(t, []string{"unread", id}, nil)
-			checkOutput(t, "15_unread_article", out, baseURL)
-
-			out = c.ok(t, []string{"unread", id}, nil)
-			checkOutput(t, "16_unread_already_unread", out, baseURL)
-
-			// ── Read invalid/nonexistent ID ──
-			c.fail(t, []string{"read", "abc"}, nil)
-
-			_, stderr = c.fail(t, []string{"read", "99999"}, nil)
-			checkOutput(t, "17_read_nonexistent", stderr, baseURL)
-
-			// ── Read-all ──
-			out = c.ok(t, []string{"read-all"}, map[string]string{"yes": ""})
-			checkOutput(t, "18_read_all", out, baseURL)
-
-			out = c.ok(t, []string{"articles"}, nil)
-			checkOutput(t, "19_articles_after_read_all", out, baseURL)
-
-			// ── Articles --all shows read ──
-			out = c.ok(t, []string{"articles"}, map[string]string{"all": ""})
-			checkOutput(t, "20_articles_all", out, baseURL)
-
-			// ── Remove blog ──
-			out = c.ok(t, []string{"remove", "rust-blog"}, map[string]string{"yes": ""})
-			checkOutput(t, "21_remove_blog", out, baseURL)
-
-			out = c.ok(t, []string{"blogs"}, nil)
-			checkOutput(t, "22_blogs_after_remove", out, baseURL)
-
-			// ── Remove nonexistent ──
-			_, stderr = c.fail(t, []string{"remove", "nope"}, map[string]string{"yes": ""})
-			checkOutput(t, "23_remove_nonexistent", stderr, baseURL)
-		})
+func (c *apiClient) okJSON(method, path string, body any, out any) {
+	c.t.Helper()
+	status, data := c.json(method, path, body)
+	require.Contains(c.t, []int{http.StatusOK, http.StatusCreated}, status, "method=%s path=%s body=%s", method, path, data)
+	if out != nil {
+		require.NoError(c.t, json.Unmarshal(data, out), "body: %s", data)
 	}
 }
 
-func TestAddBlogInvalidURL(t *testing.T) {
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
-
-			cases := []struct {
-				name string
-				url  string
-			}{
-				{"scheme only", "https://"},
-				{"empty host with path", "http:///path"},
-				{"wrong scheme", "ftp://example.com"},
-				{"no scheme", "example.com"},
-			}
-
-			for _, tc := range cases {
-				t.Run(tc.name, func(t *testing.T) {
-					_, stderr := c.fail(t, []string{"add", "blog-" + tc.name, tc.url}, nil)
-					assert.Contains(t, stderr, "Invalid URL",
-						"expected Invalid URL error for %q", tc.url)
-				})
-			}
-		})
-	}
+type server struct {
+	baseURL string
+	dbPath  string
 }
 
-func TestImportOPML(t *testing.T) {
-	baseURL := startTestServer(t)
-
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
-
-			// Write an OPML file with feeds pointing at the test server.
-			opmlContent := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<opml version="1.0">
-    <head><title>Test Subscriptions</title></head>
-    <body>
-        <outline text="Tech" title="Tech">
-            <outline type="rss" text="Go Blog" title="Go Blog" xmlUrl="%s/go/feed.atom" htmlUrl="%s/go/"/>
-            <outline type="rss" text="GitHub Blog" title="GitHub Blog" xmlUrl="%s/github/feed/" htmlUrl="%s/github/"/>
-        </outline>
-    </body>
-</opml>`, baseURL, baseURL, baseURL, baseURL)
-			opmlPath := filepath.Join(t.TempDir(), "subs.opml")
-			err := os.WriteFile(opmlPath, []byte(opmlContent), 0o644)
-			require.NoError(t, err)
-
-			// Import the OPML file.
-			out := c.ok(t, []string{"import", opmlPath}, nil)
-			checkOutput(t, "30_import_opml", out, baseURL)
-
-			// Verify blogs appear in list.
-			out = c.ok(t, []string{"blogs"}, nil)
-			checkOutput(t, "31_import_blogs_listed", out, baseURL)
-
-			// Re-import the same file -- all should be skipped as duplicates.
-			out = c.ok(t, []string{"import", opmlPath}, nil)
-			checkOutput(t, "32_import_opml_duplicates", out, baseURL)
-
-			// Import a nonexistent file should fail.
-			c.fail(t, []string{"import", "/nonexistent/file.opml"}, nil)
-		})
-	}
-}
-
-func TestSSRFProtection(t *testing.T) {
-	baseURL := startTestServer(t)
+func startServer(t *testing.T, unsafeClient bool) *server {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 
-	// Build a clean env without BLOGWATCHER_UNSAFE_CLIENT to ensure the
-	// safe client is actually exercised, even if the user's shell has it set.
-	cleanEnv := filterEnv(os.Environ(), "BLOGWATCHER_UNSAFE_CLIENT")
-	cleanEnv = append(cleanEnv, "NO_COLOR=1")
+	lc := net.ListenConfig{}
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
 
-	// Add a blog pointing to the loopback test server WITHOUT --unsafe-client.
-	// The add command doesn't fetch, so it should succeed.
-	cmd := exec.CommandContext(context.Background(), binaryPath,
-		"--db", dbPath, "add", "test-blog", baseURL+"/go/",
-		"--feed-url", baseURL+"/go/feed.atom")
+	args := []string{"--listen", addr, "--db", dbPath}
+	if unsafeClient {
+		args = append(args, "--unsafe-client")
+	}
+	cleanEnv := filterEnv(os.Environ(), "BLOGWATCHER_UNSAFE_CLIENT", "BLOGWATCHER_DB", "BLOGWATCHER_LISTEN")
+	cmd := exec.CommandContext(context.Background(), binaryPath, args...)
 	cmd.Env = cleanEnv
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "add should succeed: %s", string(out))
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	require.NoError(t, cmd.Start())
 
-	// Scan WITHOUT --unsafe-client — the safe client should block loopback.
-	// The scan command exits 0 (partial success) but reports the per-blog error.
-	cmd = exec.CommandContext(context.Background(), binaryPath,
-		"--db", dbPath, "scan")
-	cmd.Env = cleanEnv
-	out, err = cmd.CombinedOutput()
-	require.NoError(t, err, "scan should exit 0 even when blogs fail: %s", string(out))
-	require.Contains(t, string(out), "failed to fetch feed:", "expected per-blog error message in output")
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Signal(os.Interrupt)
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				assert.NoError(t, err, "server output:\n%s", outBuf.String())
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+			}
+		}
+	})
+
+	baseURL := "http://" + addr
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/healthz", nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not become healthy\noutput:\n%s", outBuf.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return &server{baseURL: baseURL, dbPath: dbPath}
 }
 
-func filterEnv(env []string, key string) []string {
-	prefix := key + "="
+func TestE2EAPIFlow(t *testing.T) {
+	feeds := startTestServer(t)
+	srv := startServer(t, true)
+	c := &apiClient{t: t, baseURL: srv.baseURL}
+
+	// Health, version, OpenAPI.
+	c.okJSON(http.MethodGet, "/healthz", nil, nil)
+	var version struct {
+		Version string `json:"version"`
+	}
+	c.okJSON(http.MethodGet, "/api/v1/version", nil, &version)
+	assert.NotEmpty(t, version.Version)
+	status, specData := c.json(http.MethodGet, "/openapi.json", nil)
+	require.Equal(t, http.StatusOK, status)
+	assert.Contains(t, string(specData), `"/api/v1/scan"`)
+
+	// Add blogs: explicit feed, auto-discovery, and scraping selector.
+	c.okJSON(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "go-blog", "url": feeds + "/go/", "feed_url": feeds + "/go/feed.atom",
+	}, nil)
+	c.okJSON(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "github-blog", "url": feeds + "/github/",
+	}, nil)
+	c.okJSON(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "rust-blog", "url": feeds + "/rust/", "scrape_selector": ".post-list td a[href]",
+	}, nil)
+
+	// Duplicates conflict.
+	status, data := c.json(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "go-blog", "url": "http://other.example.com",
+	})
+	require.Equal(t, http.StatusConflict, status, string(data))
+	status, data = c.json(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "other-name", "url": feeds + "/go/",
+	})
+	require.Equal(t, http.StatusConflict, status, string(data))
+
+	// List blogs.
+	var blogs struct {
+		Blogs []struct {
+			Name string `json:"name"`
+		} `json:"blogs"`
+		Count int `json:"count"`
+	}
+	c.okJSON(http.MethodGet, "/api/v1/blogs", nil, &blogs)
+	require.Equal(t, 3, blogs.Count)
+
+	// Scan all (RSS + discovered feed + HTML scraper).
+	var scan struct {
+		Results []struct {
+			BlogName    string `json:"blog_name"`
+			NewArticles int    `json:"new_articles"`
+			TotalFound  int    `json:"total_found"`
+			Source      string `json:"source"`
+			Error       string `json:"error"`
+		} `json:"results"`
+		TotalNew  int `json:"total_new"`
+		Succeeded int `json:"succeeded"`
+		Failed    int `json:"failed"`
+	}
+	c.okJSON(http.MethodPost, "/api/v1/scan", nil, &scan)
+	assert.Equal(t, 3, scan.Succeeded)
+	assert.Equal(t, 0, scan.Failed)
+	assert.Equal(t, 11, scan.TotalNew)
+	sources := map[string]string{}
+	for _, r := range scan.Results {
+		sources[r.BlogName] = r.Source
+		assert.Empty(t, r.Error)
+	}
+	assert.Equal(t, "rss", sources["go-blog"])
+	assert.Equal(t, "scraper", sources["rust-blog"])
+
+	// Scan single (no new), nonexistent, silent, workers=1.
+	c.okJSON(http.MethodPost, "/api/v1/scan?blog=go-blog", nil, &scan)
+	require.Len(t, scan.Results, 1)
+	assert.Equal(t, 0, scan.Results[0].NewArticles)
+
+	status, data = c.json(http.MethodPost, "/api/v1/scan?blog=nope", nil)
+	require.Equal(t, http.StatusNotFound, status, string(data))
+
+	var silent struct {
+		Status string `json:"status"`
+	}
+	c.okJSON(http.MethodPost, "/api/v1/scan?silent=true", nil, &silent)
+	assert.Equal(t, "done", silent.Status)
+	c.okJSON(http.MethodPost, "/api/v1/scan?workers=1", nil, nil)
+
+	// List unread articles and filters.
+	var articles struct {
+		Articles []struct {
+			ID         int64    `json:"id"`
+			BlogName   string   `json:"blog_name"`
+			Categories []string `json:"categories"`
+		} `json:"articles"`
+		Count int `json:"count"`
+	}
+	c.okJSON(http.MethodGet, "/api/v1/articles", nil, &articles)
+	require.NotZero(t, articles.Count)
+	require.NotEmpty(t, articles.Articles)
+
+	c.okJSON(http.MethodGet, "/api/v1/articles?blog=go-blog", nil, &articles)
+	assert.Equal(t, 3, articles.Count)
+	c.okJSON(http.MethodGet, "/api/v1/articles?category=Engineering", nil, &articles)
+	assert.Equal(t, 2, articles.Count)
+	c.okJSON(http.MethodGet, "/api/v1/articles?since=2026-03-14&before=2026-03-24", nil, &articles)
+	assert.Equal(t, 1, articles.Count)
+
+	// Read / unread cycle.
+	c.okJSON(http.MethodGet, "/api/v1/articles", nil, &articles)
+	articleID := articles.Articles[0].ID
+
+	var readResp struct {
+		Article struct {
+			IsRead bool `json:"is_read"`
+		} `json:"article"`
+		Status  string `json:"status"`
+		Changed bool   `json:"changed"`
+	}
+	c.okJSON(http.MethodPut, fmt.Sprintf("/api/v1/articles/%d/read", articleID), nil, &readResp)
+	assert.True(t, readResp.Article.IsRead)
+	assert.Equal(t, "marked", readResp.Status)
+	assert.True(t, readResp.Changed)
+
+	c.okJSON(http.MethodPut, fmt.Sprintf("/api/v1/articles/%d/read", articleID), nil, &readResp)
+	assert.Equal(t, "already_read", readResp.Status)
+	assert.False(t, readResp.Changed)
+
+	c.okJSON(http.MethodDelete, fmt.Sprintf("/api/v1/articles/%d/read", articleID), nil, &readResp)
+	assert.False(t, readResp.Article.IsRead)
+	assert.Equal(t, "marked_unread", readResp.Status)
+
+	c.okJSON(http.MethodDelete, fmt.Sprintf("/api/v1/articles/%d/read", articleID), nil, &readResp)
+	assert.Equal(t, "already_unread", readResp.Status)
+
+	status, data = c.json(http.MethodPut, "/api/v1/articles/abc/read", nil)
+	require.Equal(t, http.StatusBadRequest, status, string(data))
+	status, data = c.json(http.MethodPut, "/api/v1/articles/99999/read", nil)
+	require.Equal(t, http.StatusNotFound, status, string(data))
+
+	// Read-all requires confirmation.
+	status, data = c.json(http.MethodPost, "/api/v1/articles/read-all", nil)
+	require.Equal(t, http.StatusBadRequest, status, string(data))
+
+	var readAll struct {
+		MarkedCount int `json:"marked_count"`
+	}
+	c.okJSON(http.MethodPost, "/api/v1/articles/read-all?yes=true", nil, &readAll)
+	assert.NotZero(t, readAll.MarkedCount)
+
+	c.okJSON(http.MethodGet, "/api/v1/articles", nil, &articles)
+	assert.Equal(t, 0, articles.Count)
+	c.okJSON(http.MethodGet, "/api/v1/articles?all=true", nil, &articles)
+	assert.NotZero(t, articles.Count)
+
+	// Remove blog requires yes=true; nonexistent removal returns 404.
+	status, data = c.json(http.MethodDelete, "/api/v1/blogs/rust-blog", nil)
+	require.Equal(t, http.StatusBadRequest, status, string(data))
+	c.okJSON(http.MethodDelete, "/api/v1/blogs/rust-blog?yes=true", nil, nil)
+	c.okJSON(http.MethodGet, "/api/v1/blogs", nil, &blogs)
+	assert.Equal(t, 2, blogs.Count)
+	status, data = c.json(http.MethodDelete, "/api/v1/blogs/nope?yes=true", nil)
+	require.Equal(t, http.StatusNotFound, status, string(data))
+}
+
+func TestE2EOpenAPIImport(t *testing.T) {
+	feeds := startTestServer(t)
+	srv := startServer(t, true)
+	c := &apiClient{t: t, baseURL: srv.baseURL}
+
+	opmlDoc := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.0">
+  <head><title>Test Subscriptions</title></head>
+  <body>
+    <outline text="Tech" title="Tech">
+      <outline type="rss" text="Go Blog" title="Go Blog" xmlUrl="%s/go/feed.atom" htmlUrl="%s/go/"/>
+      <outline type="rss" text="GitHub Blog" title="GitHub Blog" xmlUrl="%s/github/feed/" htmlUrl="%s/github/"/>
+    </outline>
+  </body>
+</opml>`, feeds, feeds, feeds, feeds)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", "subs.opml")
+	require.NoError(t, err)
+	_, err = io.WriteString(fw, opmlDoc)
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+
+	status, data := c.request(http.MethodPost, "/api/v1/import", &buf, mw.FormDataContentType())
+	require.Equal(t, http.StatusOK, status, string(data))
+	var imp struct {
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+	}
+	require.NoError(t, json.Unmarshal(data, &imp))
+	assert.Equal(t, 2, imp.Imported)
+	assert.Equal(t, 0, imp.Skipped)
+
+	status, data = c.request(http.MethodPost, "/api/v1/import", strings.NewReader(opmlDoc), "application/xml")
+	require.Equal(t, http.StatusOK, status, string(data))
+	require.NoError(t, json.Unmarshal(data, &imp))
+	assert.Equal(t, 0, imp.Imported)
+	assert.Equal(t, 2, imp.Skipped)
+
+	status, data = c.request(http.MethodPost, "/api/v1/import", strings.NewReader("<opml"), "application/xml")
+	require.Equal(t, http.StatusBadRequest, status, string(data))
+}
+
+func TestE2ESSRFProtection(t *testing.T) {
+	feeds := startTestServer(t)
+	srv := startServer(t, false)
+	c := &apiClient{t: t, baseURL: srv.baseURL}
+
+	c.okJSON(http.MethodPost, "/api/v1/blogs", map[string]string{
+		"name": "local", "url": feeds + "/go/", "feed_url": feeds + "/go/feed.atom",
+	}, nil)
+
+	var scan struct {
+		Results []struct {
+			Error string `json:"error"`
+		} `json:"results"`
+		Failed int `json:"failed"`
+	}
+	c.okJSON(http.MethodPost, "/api/v1/scan", nil, &scan)
+	require.Equal(t, 1, scan.Failed)
+	require.Len(t, scan.Results, 1)
+	assert.Contains(t, scan.Results[0].Error, "failed to fetch feed:")
+}
+
+func filterEnv(env []string, keys ...string) []string {
 	filtered := make([]string, 0, len(env))
 	for _, e := range env {
-		if !strings.HasPrefix(e, prefix) {
+		skip := false
+		for _, key := range keys {
+			if strings.HasPrefix(e, key+"=") {
+				skip = true
+				break
+			}
+		}
+		if !skip {
 			filtered = append(filtered, e)
 		}
 	}
 	return filtered
-}
-
-func TestScanPartialFailure(t *testing.T) {
-	baseURL := startTestServer(t)
-
-	// Start a server that always returns 500.
-	badServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer badServer.Close()
-
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
-
-			// Add a working blog.
-			c.ok(t, []string{"add", "good-blog", baseURL + "/go/"}, map[string]string{
-				"feed-url": baseURL + "/go/feed.atom",
-			})
-
-			// Add a blog pointing to the always-failing server.
-			c.ok(t, []string{"add", "bad-blog", badServer.URL}, map[string]string{
-				"feed-url": badServer.URL + "/feed",
-			})
-
-			// Scan should exit 0 (partial success).
-			stdout := c.ok(t, []string{"scan"}, nil)
-
-			// Verify the output contains success for the good blog and error for the bad blog.
-			assert.Contains(t, stdout, "good-blog")
-			assert.Contains(t, stdout, "Source: RSS")
-			assert.Contains(t, stdout, "bad-blog")
-			assert.Contains(t, stdout, "Error: failed to fetch feed: status 500")
-			assert.Contains(t, stdout, "2 blog(s): 1 succeeded, 1 failed")
-			assert.Contains(t, stdout, "Found 3 new article(s) total!")
-		})
-	}
-}
-
-func TestScanSilentPartialFailure(t *testing.T) {
-	baseURL := startTestServer(t)
-
-	badServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer badServer.Close()
-
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
-
-			c.ok(t, []string{"add", "good-blog", baseURL + "/go/"}, map[string]string{
-				"feed-url": baseURL + "/go/feed.atom",
-			})
-			c.ok(t, []string{"add", "bad-blog", badServer.URL}, map[string]string{
-				"feed-url": badServer.URL + "/feed",
-			})
-
-			// Partial failure in silent mode: should still print "scan done" and exit 0.
-			stdout, stderr, code := c.run(t, []string{"scan"}, map[string]string{"silent": ""})
-			assert.Equal(t, 0, code, "partial failure should exit 0")
-			assert.Contains(t, stdout, "scan done")
-			assert.Contains(t, stderr, "1/2 blog(s) failed")
-		})
-	}
-}
-
-func TestScanSilentTotalFailure(t *testing.T) {
-	badServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer badServer.Close()
-
-	for _, mode := range []string{"flags", "env"} {
-		t.Run(mode, func(t *testing.T) {
-			c := &cliOpts{
-				mode:   mode,
-				dbPath: filepath.Join(t.TempDir(), "test.db"),
-			}
-
-			c.ok(t, []string{"add", "bad-blog-1", badServer.URL + "/a"}, map[string]string{
-				"feed-url": badServer.URL + "/feed1",
-			})
-			c.ok(t, []string{"add", "bad-blog-2", badServer.URL + "/b"}, map[string]string{
-				"feed-url": badServer.URL + "/feed2",
-			})
-
-			// Total failure in silent mode: should exit non-zero.
-			_, stderr, code := c.run(t, []string{"scan"}, map[string]string{"silent": ""})
-			assert.NotEqual(t, 0, code, "total failure should exit non-zero")
-			assert.Contains(t, stderr, "2/2 blog(s) failed")
-		})
-	}
-}
-
-func extractFirstID(t *testing.T, output string) string {
-	t.Helper()
-	re := regexp.MustCompile(`\[(\d+)\]`)
-	matches := re.FindStringSubmatch(output)
-	require.NotEmpty(t, matches, "no article ID found in output:\n%s", output)
-	return matches[1]
 }
