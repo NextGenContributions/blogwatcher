@@ -1,0 +1,20 @@
+# OpenShell-compatible variant of the image.
+#
+# The scratch image ships only the static binary (uid 65532, no shell, no getent), which
+# the OpenShell sandbox driver rejects. This wraps the same binary in alpine with a
+# uid/gid 1000 user, getent and CA certs so the driver can start it and enforce a
+# filesystem + egress policy.
+FROM ghcr.io/nextgencontributions/blogwatcher@sha256:2de5ee6c387ebc6a6293d9be657581bcd462e0ad19a5d63bc7b50cd775df06f7 AS src
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates tzdata \
+    && addgroup -g 1000 -S app \
+    && adduser -u 1000 -S -G app app
+COPY --from=src /blogwatcher /usr/local/bin/blogwatcher
+RUN mkdir -p /data && chown 1000:1000 /data
+ENV BLOGWATCHER_DB=/data/blogwatcher-cli.db \
+    BLOGWATCHER_LISTEN=:8080
+EXPOSE 8080
+VOLUME /data
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/blogwatcher"]
