@@ -78,11 +78,17 @@ type VersionResponse struct {
 	Version string `json:"version"`
 }
 
-func newArticleResponse(article model.Article, blogName string) ArticleResponse {
+func newArticleResponse(article model.Article, blogName string, showDescriptions, showKeywords bool) ArticleResponse {
 	categories := article.Categories
 	if categories == nil {
 		categories = []string{}
 	}
 	article.Categories = categories
+	if !showDescriptions {
+		article.Description = ""
+	}
+	if !showKeywords {
+		article.Keywords = ""
+	}
 	return ArticleResponse{Article: article, BlogName: blogName}
 }

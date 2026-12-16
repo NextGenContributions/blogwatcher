@@ -118,12 +118,17 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		workers = parsed
 	}
+	scanOptions, optionErr := s.resolveScanOptions(q)
+	if optionErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", optionErr.Error())
+		return
+	}
 	blogName := q.Get("blog")
 	client := s.newHTTPClient()
 	sc := scanner.NewScanner(rss.NewFetcher(client), scraper.NewScraper(client))
 
 	if blogName != "" {
-		result, scanErr := sc.ScanBlogByName(r.Context(), s.db, blogName)
+		result, scanErr := sc.ScanBlogByNameWithOptions(r.Context(), s.db, blogName, scanOptions)
 		if scanErr != nil {
 			s.writeScanError(w, scanErr)
 			return
@@ -160,7 +165,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results, err := sc.ScanAllBlogs(r.Context(), s.db, workers)
+	results, err := sc.ScanAllBlogsWithOptions(r.Context(), s.db, workers, scanOptions)
 	if err != nil {
 		s.writeScanError(w, err)
 		return
@@ -218,6 +223,16 @@ func (s *Server) handleListArticles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_date", err.Error())
 		return
 	}
+	showDescriptions, err := queryBoolDefault(q, "show-descriptions", false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
+		return
+	}
+	showKeywords, err := queryBoolDefault(q, "show-keywords", false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
+		return
+	}
 	articles, blogNames, err := controller.GetArticles(r.Context(), s.db, showAll, q.Get("blog"), q.Get("category"), since, before)
 	if err != nil {
 		s.writeControllerError(w, err)
@@ -225,7 +240,7 @@ func (s *Server) handleListArticles(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := ArticleListResponse{Articles: make([]ArticleResponse, 0, len(articles)), Count: len(articles)}
 	for _, article := range articles {
-		resp.Articles = append(resp.Articles, newArticleResponse(article, blogNames[article.BlogID]))
+		resp.Articles = append(resp.Articles, newArticleResponse(article, blogNames[article.BlogID], showDescriptions, showKeywords))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -270,7 +285,7 @@ func (s *Server) setArticleRead(w http.ResponseWriter, r *http.Request, read boo
 		}
 	}
 	writeJSON(w, http.StatusOK, ArticleStatusResponse{
-		Article: newArticleResponse(article, blogName),
+		Article: newArticleResponse(article, blogName, false, false),
 		Status:  status,
 		Changed: !already,
 	})
@@ -306,7 +321,7 @@ func (s *Server) handleReadAll(w http.ResponseWriter, r *http.Request) {
 	resp := ReadAllResponse{MarkedCount: len(marked), Articles: make([]ArticleResponse, 0, len(marked))}
 	for _, article := range marked {
 		article.IsRead = true
-		resp.Articles = append(resp.Articles, newArticleResponse(article, blogNames[article.BlogID]))
+		resp.Articles = append(resp.Articles, newArticleResponse(article, blogNames[article.BlogID], false, false))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -401,8 +416,12 @@ func parseDateRange(sinceStr, beforeStr string) (*time.Time, *time.Time, error) 
 }
 
 func queryBool(q url.Values, name string) (bool, error) {
+	return queryBoolDefault(q, name, false)
+}
+
+func queryBoolDefault(q url.Values, name string, defaultValue bool) (bool, error) {
 	if !q.Has(name) {
-		return false, nil
+		return defaultValue, nil
 	}
 	raw := q.Get(name)
 	parsed, err := strconv.ParseBool(raw)
@@ -410,6 +429,40 @@ func queryBool(q url.Values, name string) (bool, error) {
 		return false, fmt.Errorf("invalid value for %q: %q (expected true or false)", name, raw)
 	}
 	return parsed, nil
+}
+
+func (s *Server) resolveScanOptions(q url.Values) (scanner.Options, error) {
+	storeDescriptions, err := queryBoolDefault(q, "store-descriptions", s.cfg.StoreDescriptions)
+	if err != nil {
+		return scanner.Options{}, err
+	}
+	storeKeywords, err := queryBoolDefault(q, "store-keywords", s.cfg.StoreKeywords)
+	if err != nil {
+		return scanner.Options{}, err
+	}
+
+	maxQuerySet := q.Has("description-max-chars")
+	if !storeDescriptions && (maxQuerySet || s.cfg.DescriptionMaxCharsConfigured) {
+		return scanner.Options{}, errors.New("description maximum requires description storage to be enabled")
+	}
+	maxChars := s.cfg.DescriptionMaxChars
+	if maxQuerySet {
+		raw := q.Get("description-max-chars")
+		parsed, convErr := strconv.Atoi(raw)
+		if convErr != nil {
+			return scanner.Options{}, fmt.Errorf("invalid value for \"description-max-chars\": %q (expected an integer)", raw)
+		}
+		maxChars = parsed
+	}
+	if storeDescriptions && maxChars < 0 {
+		return scanner.Options{}, errors.New("description maximum must be zero or greater")
+	}
+
+	return scanner.Options{
+		StoreDescriptions:   storeDescriptions,
+		StoreKeywords:       storeKeywords,
+		DescriptionMaxChars: maxChars,
+	}, nil
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {

@@ -29,6 +29,24 @@ type ScanResult struct {
 	Error       string
 }
 
+// Options controls optional metadata collection during scanning.
+// Metadata is disabled by default.
+type Options struct {
+	StoreDescriptions   bool
+	StoreKeywords       bool
+	DescriptionMaxChars int
+}
+
+// DefaultOptions returns the default scan options with metadata disabled and
+// the default description length limit applied when descriptions are enabled.
+func DefaultOptions() Options {
+	return Options{
+		StoreDescriptions:   false,
+		StoreKeywords:       false,
+		DescriptionMaxChars: rss.DefaultDescriptionMaxChars,
+	}
+}
+
 // Scanner orchestrates blog scanning using a Fetcher and Scraper.
 type Scanner struct {
 	fetcher *rss.Fetcher
@@ -68,6 +86,10 @@ func retryHTTP[T any](ctx context.Context, op func() (T, error)) (T, error) {
 }
 
 func (s *Scanner) ScanBlog(ctx context.Context, db *storage.Database, blog model.Blog) (ScanResult, error) {
+	return s.ScanBlogWithOptions(ctx, db, blog, DefaultOptions())
+}
+
+func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database, blog model.Blog, options Options) (ScanResult, error) {
 	var (
 		articles []model.Article
 		source   = "none"
@@ -88,7 +110,11 @@ func (s *Scanner) ScanBlog(ctx context.Context, db *storage.Database, blog model
 
 	if feedURL != "" {
 		feedArticles, err := retryHTTP(ctx, func() ([]rss.FeedArticle, error) {
-			return s.fetcher.ParseFeed(ctx, feedURL)
+			return s.fetcher.ParseFeedWithOptions(ctx, feedURL, rss.ParseOptions{
+				StoreDescriptions:   options.StoreDescriptions,
+				StoreKeywords:       options.StoreKeywords,
+				DescriptionMaxChars: options.DescriptionMaxChars,
+			})
 		})
 		if err != nil {
 			// If there's a scraper fallback, try it before giving up.
@@ -178,6 +204,10 @@ func (s *Scanner) ScanBlog(ctx context.Context, db *storage.Database, blog model
 }
 
 func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, workers int) ([]ScanResult, error) {
+	return s.ScanAllBlogsWithOptions(ctx, db, workers, DefaultOptions())
+}
+
+func (s *Scanner) ScanAllBlogsWithOptions(ctx context.Context, db *storage.Database, workers int, options Options) ([]ScanResult, error) {
 	blogs, err := db.ListBlogs(ctx)
 	if err != nil {
 		return nil, err
@@ -185,7 +215,7 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 	if workers <= 1 {
 		results := make([]ScanResult, 0, len(blogs))
 		for _, blog := range blogs {
-			result, scanErr := s.ScanBlog(ctx, db, blog)
+			result, scanErr := s.ScanBlogWithOptions(ctx, db, blog, options)
 			if scanErr != nil {
 				if isFatalScanError(scanErr) {
 					return nil, fmt.Errorf("scan %s: %w", blog.Name, scanErr)
@@ -219,7 +249,7 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 				}
 			}()
 			for item := range jobs {
-				result, scanErr := s.ScanBlog(gctx, workerDB, item.Blog)
+				result, scanErr := s.ScanBlogWithOptions(gctx, workerDB, item.Blog, options)
 				if scanErr != nil {
 					if isFatalScanError(scanErr) {
 						return fmt.Errorf("scan %s: %w", item.Blog.Name, scanErr)
@@ -253,6 +283,10 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 }
 
 func (s *Scanner) ScanBlogByName(ctx context.Context, db *storage.Database, name string) (*ScanResult, error) {
+	return s.ScanBlogByNameWithOptions(ctx, db, name, DefaultOptions())
+}
+
+func (s *Scanner) ScanBlogByNameWithOptions(ctx context.Context, db *storage.Database, name string, options Options) (*ScanResult, error) {
 	blog, err := db.GetBlogByName(ctx, name)
 	if err != nil {
 		return nil, err
@@ -260,7 +294,7 @@ func (s *Scanner) ScanBlogByName(ctx context.Context, db *storage.Database, name
 	if blog == nil {
 		return nil, nil
 	}
-	result, err := s.ScanBlog(ctx, db, *blog)
+	result, err := s.ScanBlogWithOptions(ctx, db, *blog, options)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +311,8 @@ func convertFeedArticles(blogID int64, articles []rss.FeedArticle) []model.Artic
 			PublishedDate: article.PublishedDate,
 			IsRead:        false,
 			Categories:    article.Categories,
+			Keywords:      article.Keywords,
+			Description:   article.Description,
 		})
 	}
 	return result

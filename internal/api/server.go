@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/NextGenContributions/blogwatcher/internal/rss"
 	"github.com/NextGenContributions/blogwatcher/internal/storage"
 )
 
@@ -19,6 +20,17 @@ type Config struct {
 	// DefaultWorkers is used when the scan endpoint does not receive a
 	// workers query parameter. Non-positive values fall back to DefaultWorkers.
 	DefaultWorkers int
+	// StoreDescriptions and StoreKeywords set the server-wide defaults for
+	// optional article metadata collection during scans. They can be overridden
+	// per scan request.
+	StoreDescriptions bool
+	StoreKeywords     bool
+	// DescriptionMaxChars is the default description limit when description
+	// storage is enabled; zero means unlimited. DescriptionMaxCharsConfigured
+	// records whether the value was explicitly configured (via environment) so
+	// that a limit supplied while descriptions are disabled is rejected.
+	DescriptionMaxChars           int
+	DescriptionMaxCharsConfigured bool
 	// Logger receives request and error logs. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -38,6 +50,9 @@ func New(db *storage.Database, cfg Config) *Server {
 	}
 	if cfg.DefaultWorkers <= 0 {
 		cfg.DefaultWorkers = DefaultWorkers
+	}
+	if cfg.DescriptionMaxChars == 0 && !cfg.DescriptionMaxCharsConfigured {
+		cfg.DescriptionMaxChars = rss.DefaultDescriptionMaxChars
 	}
 	s := &Server{
 		db:     db,

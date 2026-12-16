@@ -25,9 +25,12 @@ All responses are JSON. Errors are `{"error":{"code":"...","message":"..."}}`.
 - Remove a blog: `DELETE /api/v1/blogs/{name}?yes=true` (`yes=true` required; omit it and the API returns `400 confirmation_required`).
 - Scan all blogs: `POST /api/v1/scan`
   Single blog: `POST /api/v1/scan?blog=My%20Blog`
-  Options: `silent=true` returns `{"status":"done"}`, `workers=N` (default 8).
+  Options: `silent=true` returns `{"status":"done"}`, `workers=N` (default 8),
+  `store-descriptions=true`, `store-keywords=true`, `description-max-chars=N`
+  (default 1000, 0 unlimited; requires description storage).
 - List unread articles: `GET /api/v1/articles`
-  Options: `all=true`, `blog=My%20Blog`, `category=Engineering`, `since=YYYY-MM-DD` (inclusive), `before=YYYY-MM-DD` (exclusive).
+  Options: `all=true`, `blog=My%20Blog`, `category=Engineering`, `since=YYYY-MM-DD` (inclusive), `before=YYYY-MM-DD` (exclusive),
+  `show-descriptions=true`, `show-keywords=true` (stored metadata is omitted unless the matching show flag is set).
 - Mark an article read: `PUT /api/v1/articles/{id}/read`
 - Mark an article unread: `DELETE /api/v1/articles/{id}/read`
 - Mark all unread articles read: `POST /api/v1/articles/read-all?yes=true` (optionally `blog=My%20Blog`; `yes=true` is required when unread articles exist).
@@ -48,6 +51,12 @@ curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/scan"
 # List unread articles from one blog
 curl -sS "$BLOGWATCHER_API_URL/api/v1/articles?blog=xkcd"
 
+# Scan with optional metadata collection (disabled by default)
+curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/scan?store-descriptions=true&description-max-chars=500&store-keywords=true"
+
+# Show stored metadata
+curl -sS "$BLOGWATCHER_API_URL/api/v1/articles?show-descriptions=true&show-keywords=true"
+
 # Mark article 42 as read
 curl -sS -X PUT "$BLOGWATCHER_API_URL/api/v1/articles/42/read"
 
@@ -66,6 +75,7 @@ curl -sS -X POST "$BLOGWATCHER_API_URL/api/v1/import" -F file=@subscriptions.opm
 - Non-silent scans return `{"results":[{"blog_name":"...","new_articles":0,"total_found":3,"source":"rss","error":"..."}],"total_new":0,"succeeded":1,"failed":0}`. `source` is `rss`, `scraper`, or `none`.
 - Article objects include `blog_name`; `categories` is always an array (possibly empty).
 - Date filters require `YYYY-MM-DD` and exclude articles without `published_date`.
+- Optional metadata (`description`, `keywords`) is opt-in: scans store it only when `store-descriptions`/`store-keywords` or their `BLOGWATCHER_*` environment defaults are enabled; existing rows are not backfilled, and disabling does not delete stored values. Description limit default is 1000 characters (0 = unlimited); a limit without description storage returns 400. Article responses omit metadata unless `show-descriptions`/`show-keywords` are true.
 - Articles are saved unread; existing article URLs are never duplicated.
 - RSS/Atom is tried first, then auto-discovery from the blog homepage; if RSS fails and `scrape_selector` is set, HTML scraping is used as a fallback.
 - Run the service with Docker: `docker run -d -p 8080:8080 -v blogwatcher-data:/data ghcr.io/nextgencontributions/blogwatcher:latest`.

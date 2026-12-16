@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "BlogWatcher API",
-    "description": "HTTP API replacement for blogwatcher-cli. Tracks blogs and RSS/Atom feeds, discovers new articles, and manages read/unread state using a SQLite database compatible with blogwatcher-cli.",
+    "description": "HTTP API replacement for blogwatcher-cli. Tracks blogs and RSS/Atom feeds, discovers new articles, and manages read/unread state using a SQLite database compatible with blogwatcher-cli. Optional feed metadata (descriptions and keywords) is collected only when explicitly enabled.",
     "version": "1.0.1",
     "license": {
       "name": "MIT",
@@ -275,7 +275,7 @@
           "scanning"
         ],
         "summary": "Scan all blogs or one blog for new articles",
-        "description": "Equivalent to `blogwatcher-cli scan [blog_name] [--silent] [--workers N]`. Pass `blog` to scan a single blog. When `silent=true`, a successful scan returns only `{\"status\":\"done\"}` and an all-blogs scan where every blog fails returns 502 scan_failed.",
+        "description": "Equivalent to `blogwatcher-cli scan [blog_name] [--silent] [--workers N] [--store-descriptions] [--store-keywords] [--description-max-chars N]`. Pass `blog` to scan a single blog. When `silent=true`, a successful scan returns only `{\"status\":\"done\"}` and an all-blogs scan where every blog fails returns 502 scan_failed. Description and keyword collection are disabled by default; enabling descriptions requires a non-negative `description-max-chars` limit (default 1000, 0 is unlimited), and supplying a limit while descriptions are disabled is rejected with 400 invalid_parameter. Server-wide defaults can be set with BLOGWATCHER_STORE_DESCRIPTIONS, BLOGWATCHER_STORE_KEYWORDS, and BLOGWATCHER_DESCRIPTION_MAX_CHARS, and query parameters override them.",
         "parameters": [
           {
             "name": "blog",
@@ -306,6 +306,37 @@
               "minimum": 1,
               "maximum": 1024,
               "default": 8
+            }
+          },
+          {
+            "name": "store-descriptions",
+            "in": "query",
+            "required": false,
+            "description": "Store the first meaningful description/content paragraph for newly discovered articles",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "store-keywords",
+            "in": "query",
+            "required": false,
+            "description": "Store repeated <keyword> values for newly discovered articles",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "description-max-chars",
+            "in": "query",
+            "required": false,
+            "description": "Maximum stored description characters; 0 is unlimited. Requires description storage to be enabled",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 1000
             }
           }
         ],
@@ -377,7 +408,7 @@
           "articles"
         ],
         "summary": "List unread or all articles",
-        "description": "Equivalent to `blogwatcher-cli articles [--all] [--blog NAME] [--category CATEGORY] [--since YYYY-MM-DD] [--before YYYY-MM-DD]`. Date filters apply to published_date; since is inclusive and before is exclusive. Articles without a published_date are excluded when a date filter is applied.",
+        "description": "Equivalent to `blogwatcher-cli articles [--all] [--blog NAME] [--category CATEGORY] [--since YYYY-MM-DD] [--before YYYY-MM-DD] [--show-descriptions] [--show-keywords]`. Date filters apply to published_date; since is inclusive and before is exclusive. Articles without a published_date are excluded when a date filter is applied. Stored description and keyword metadata is omitted unless the matching show flag is true.",
         "parameters": [
           {
             "name": "all",
@@ -425,6 +456,26 @@
             "schema": {
               "type": "string",
               "format": "date"
+            }
+          },
+          {
+            "name": "show-descriptions",
+            "in": "query",
+            "required": false,
+            "description": "Include stored article descriptions in the response",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "show-keywords",
+            "in": "query",
+            "required": false,
+            "description": "Include stored article keywords in the response",
+            "schema": {
+              "type": "boolean",
+              "default": false
             }
           }
         ],
@@ -848,6 +899,14 @@
           },
           "blog_name": {
             "type": "string"
+          },
+          "keywords": {
+            "type": "string",
+            "description": "Comma-separated keywords; present only when stored and requested with show-keywords=true"
+          },
+          "description": {
+            "type": "string",
+            "description": "First meaningful description/content paragraph; present only when stored and requested with show-descriptions=true"
           }
         }
       },

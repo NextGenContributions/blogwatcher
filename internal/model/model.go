@@ -20,4 +20,6 @@ type Article struct {
 	DiscoveredDate *time.Time `json:"discovered_date"`
 	IsRead         bool       `json:"is_read"`
 	Categories     []string   `json:"categories"`
+	Keywords       string     `json:"keywords,omitempty"`
+	Description    string     `json:"description,omitempty"`
 }

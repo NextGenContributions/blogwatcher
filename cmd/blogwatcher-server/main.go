@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NextGenContributions/blogwatcher/internal/api"
+	"github.com/NextGenContributions/blogwatcher/internal/rss"
 	"github.com/NextGenContributions/blogwatcher/internal/storage"
 	"github.com/NextGenContributions/blogwatcher/internal/version"
 )
@@ -24,10 +25,14 @@ const (
 )
 
 type config struct {
-	listen       string
-	dbPath       string
-	unsafeClient bool
-	workers      int
+	listen                    string
+	dbPath                    string
+	unsafeClient              bool
+	workers                   int
+	storeDescriptions         bool
+	storeKeywords             bool
+	descriptionMaxChars       int
+	descriptionMaxCharsSetEnv bool
 }
 
 func envOr(key, fallback string) string {
@@ -39,10 +44,12 @@ func envOr(key, fallback string) string {
 
 func loadConfig() (config, error) {
 	cfg := config{
-		listen:       envOr("BLOGWATCHER_LISTEN", defaultListenAddr),
-		dbPath:       os.Getenv("BLOGWATCHER_DB"),
-		unsafeClient: false,
-		workers:      api.DefaultWorkers,
+		listen:                    envOr("BLOGWATCHER_LISTEN", defaultListenAddr),
+		dbPath:                    os.Getenv("BLOGWATCHER_DB"),
+		unsafeClient:              false,
+		workers:                   api.DefaultWorkers,
+		descriptionMaxChars:       rss.DefaultDescriptionMaxChars,
+		descriptionMaxCharsSetEnv: false,
 	}
 	if raw := os.Getenv("BLOGWATCHER_UNSAFE_CLIENT"); raw != "" {
 		parsed, err := strconv.ParseBool(raw)
@@ -57,6 +64,31 @@ func loadConfig() (config, error) {
 			return cfg, fmt.Errorf("invalid BLOGWATCHER_WORKERS: %q (expected a positive integer)", raw)
 		}
 		cfg.workers = parsed
+	}
+	if raw := os.Getenv("BLOGWATCHER_STORE_DESCRIPTIONS"); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid BLOGWATCHER_STORE_DESCRIPTIONS: %q (expected true or false)", raw)
+		}
+		cfg.storeDescriptions = parsed
+	}
+	if raw := os.Getenv("BLOGWATCHER_STORE_KEYWORDS"); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid BLOGWATCHER_STORE_KEYWORDS: %q (expected true or false)", raw)
+		}
+		cfg.storeKeywords = parsed
+	}
+	if raw := os.Getenv("BLOGWATCHER_DESCRIPTION_MAX_CHARS"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			return cfg, fmt.Errorf("invalid BLOGWATCHER_DESCRIPTION_MAX_CHARS: %q (expected an integer zero or greater)", raw)
+		}
+		cfg.descriptionMaxChars = parsed
+		cfg.descriptionMaxCharsSetEnv = true
+	}
+	if cfg.descriptionMaxCharsSetEnv && !cfg.storeDescriptions {
+		return cfg, fmt.Errorf("BLOGWATCHER_DESCRIPTION_MAX_CHARS requires BLOGWATCHER_STORE_DESCRIPTIONS=true")
 	}
 
 	flag.StringVar(&cfg.listen, "listen", cfg.listen, "Address to listen on (env: BLOGWATCHER_LISTEN)")
@@ -101,9 +133,13 @@ func run() error {
 	}()
 
 	apiServer := api.New(db, api.Config{
-		UnsafeClient:   cfg.unsafeClient,
-		DefaultWorkers: cfg.workers,
-		Logger:         logger,
+		UnsafeClient:                  cfg.unsafeClient,
+		DefaultWorkers:                cfg.workers,
+		StoreDescriptions:             cfg.storeDescriptions,
+		StoreKeywords:                 cfg.storeKeywords,
+		DescriptionMaxChars:           cfg.descriptionMaxChars,
+		DescriptionMaxCharsConfigured: cfg.descriptionMaxCharsSetEnv,
+		Logger:                        logger,
 	})
 
 	srv := &http.Server{
