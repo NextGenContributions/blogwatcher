@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.1] - 2026-12-16
+
+### Patch
+
+- chore(deps): update Go dependencies
+
 ## [1.0.0] - 2026-12-15
 
 ### Major
