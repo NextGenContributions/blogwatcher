@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] - 2026-12-16
+
+### Patch
+
+- chore(deps): update Go toolchain to 1.26.12
+
 ## [1.1.0] - 2026-12-16
 
 ### Minor
