@@ -1,6 +1,6 @@
 module github.com/NextGenContributions/blogwatcher
 
-go 1.26.1
+go 1.26.12
 
 require (
 	github.com/DataDog/go-secure-sdk v0.0.7
