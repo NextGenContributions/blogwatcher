@@ -3,7 +3,7 @@
   "info": {
     "title": "BlogWatcher API",
     "description": "HTTP API replacement for blogwatcher-cli. Tracks blogs and RSS/Atom feeds, discovers new articles, and manages read/unread state using a SQLite database compatible with blogwatcher-cli. Optional feed metadata (descriptions and keywords) is collected only when explicitly enabled.",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"

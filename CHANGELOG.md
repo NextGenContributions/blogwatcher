@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0] - 2026-12-16
+
+### Minor
+
+- feat: add opt-in article description and keyword metadata
+
 ## [1.0.1] - 2026-12-16
 
 ### Patch
