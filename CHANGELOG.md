@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2] - 2026-12-21
+
+### Patch
+
+- chore(deps): update Go dependencies
+- build: add an OpenShell-compatible wrapper image
+
 ## [1.1.1] - 2026-12-16
 
 ### Patch
