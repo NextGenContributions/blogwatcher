@@ -58,3 +58,49 @@ jobs:
           *) echo "runner architecture mismatch: $(uname -m) != $EXPECTED_MACHINE"; exit 1 ;;
         esac
         echo "smoke test passed on $PLATFORM: $health $version_json"
+
+  publish-openshell:
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image: ghcr.io/nextgencontributions/blogwatcher-openshell
+      dockerfile: Dockerfile.openshell
+      cache-scope: blogwatcher-openshell
+      push: ${{ github.event_name != 'pull_request' }}
+      tags: |
+        type=ref,event=branch
+        type=ref,event=pr
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=sha,format=short,prefix=sha-
+        type=raw,value=latest,enable=${{ github.ref_type == 'tag' || github.ref_name == 'main' }}
+      test-command: |
+        set -euo pipefail
+        cid="$(docker run -d -p 127.0.0.1::8080 "$IMAGE")"
+        trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+        docker run --rm --entrypoint sh "$IMAGE" -c 'getent passwd app >/dev/null && test "$(id -u)" = "1000" && test "$(id -g)" = "1000"'
+        addr="$(docker port "$cid" 8080/tcp | head -n1)"
+        health=""
+        for _ in $(seq 1 30); do
+          if health="$(curl -fsS "http://${addr}/healthz" 2>/dev/null)"; then
+            break
+          fi
+          sleep 0.5
+        done
+        case "$health" in
+          *'"status":"ok"'*) ;;
+          *) echo "unexpected health response: $health"; exit 1 ;;
+        esac
+        version_json="$(curl -fsS "http://${addr}/api/v1/version")"
+        expected_version="$(cat VERSION)"
+        case "$version_json" in
+          *"\"version\":\"${expected_version}\""*) ;;
+          *) echo "unexpected version response: $version_json (expected $expected_version)"; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          "$EXPECTED_MACHINE") ;;
+          *) echo "runner architecture mismatch: $(uname -m) != $EXPECTED_MACHINE"; exit 1 ;;
+        esac
+        echo "smoke test passed on $PLATFORM: $health $version_json"

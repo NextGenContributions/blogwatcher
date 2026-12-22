@@ -1,16 +1,39 @@
 # OpenShell-compatible variant of the image.
 #
 # The scratch image ships only the static binary (uid 65532, no shell, no getent), which
-# the OpenShell sandbox driver rejects. This wraps the same binary in alpine with a
-# uid/gid 1000 user, getent and CA certs so the driver can start it and enforce a
-# filesystem + egress policy.
-FROM ghcr.io/nextgencontributions/blogwatcher@sha256:2de5ee6c387ebc6a6293d9be657581bcd462e0ad19a5d63bc7b50cd775df06f7 AS src
+# the OpenShell sandbox driver rejects. This builds the same binary from source and
+# wraps it in alpine with a uid/gid 1000 user, getent and CA certs so the driver can
+# start it and enforce a filesystem + egress policy. Built from source (not FROM the
+# published scratch image) so CI publishes it in lockstep with the main image and it
+# can never silently lag a release behind.
+FROM alpine:3.23 AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN GO_VERSION=$(grep '^go ' go.mod | awk '{print $2}') && \
+    TARBALL="go${GO_VERSION}.${TARGETOS:-linux}-${TARGETARCH:-amd64}.tar.gz" && \
+    wget -q "https://dl.google.com/go/${TARBALL}" -O /tmp/go.tar.gz && \
+    EXPECTED=$(wget -qO- "https://dl.google.com/go/${TARBALL}.sha256") && \
+    echo "${EXPECTED}  /tmp/go.tar.gz" | sha256sum -c - && \
+    tar -C /usr/local -xzf /tmp/go.tar.gz && \
+    rm /tmp/go.tar.gz
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+RUN go mod download
+
+COPY . .
+RUN VERSION="$(cat VERSION 2>/dev/null || echo dev)" && \
+    CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" go build -trimpath \
+    -ldflags="-s -w -X github.com/NextGenContributions/blogwatcher/internal/version.Version=${VERSION}" \
+    -o /out/blogwatcher ./cmd/blogwatcher-server
 
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 -S app \
     && adduser -u 1000 -S -G app app
-COPY --from=src /blogwatcher /usr/local/bin/blogwatcher
+COPY --from=builder /out/blogwatcher /usr/local/bin/blogwatcher
 RUN mkdir -p /data && chown 1000:1000 /data
 ENV BLOGWATCHER_DB=/data/blogwatcher-cli.db \
     BLOGWATCHER_LISTEN=:8080
