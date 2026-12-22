@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0] - 2026-12-22
+
+### Minor
+
+- feat: dataset column and ?dataset= API switching
+
 ## [1.1.2] - 2026-12-21
 
 ### Patch
