@@ -50,6 +50,7 @@ type addBlogRequest struct {
 	URL            string `json:"url"`
 	FeedURL        string `json:"feed_url"`
 	ScrapeSelector string `json:"scrape_selector"`
+	Dataset        string `json:"dataset"`
 }
 
 func (s *Server) handleAddBlog(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +63,22 @@ func (s *Server) handleAddBlog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "name is required")
 		return
 	}
-	blog, err := controller.AddBlog(r.Context(), s.db, req.Name, req.URL, req.FeedURL, req.ScrapeSelector)
+	dataset := strings.TrimSpace(req.Dataset)
+	if queryDataset := strings.TrimSpace(r.URL.Query().Get("dataset")); queryDataset != "" {
+		if dataset != "" && dataset != queryDataset {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("conflicting dataset values: body %q, query %q", dataset, queryDataset))
+			return
+		}
+		dataset = queryDataset
+	}
+	if dataset == "" {
+		dataset = s.cfg.DefaultDataset
+	}
+	if !s.datasetAllowed(dataset) {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("unknown dataset %q", dataset))
+		return
+	}
+	blog, err := controller.AddBlogInDataset(r.Context(), s.db, req.Name, req.URL, req.FeedURL, req.ScrapeSelector, dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -82,7 +98,11 @@ func (s *Server) handleRemoveBlog(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("confirmation required: pass yes=true to remove blog '%s'", name))
 		return
 	}
-	if err := controller.RemoveBlog(r.Context(), s.db, name); err != nil {
+	dataset, ok := s.datasetForRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := controller.RemoveBlogInDataset(r.Context(), s.db, name, dataset); err != nil {
 		s.writeControllerError(w, err)
 		return
 	}
@@ -90,7 +110,11 @@ func (s *Server) handleRemoveBlog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListBlogs(w http.ResponseWriter, r *http.Request) {
-	blogs, err := s.db.ListBlogs(r.Context())
+	dataset, ok := s.datasetForRequest(w, r)
+	if !ok {
+		return
+	}
+	blogs, err := s.db.ListBlogsInDataset(r.Context(), dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -124,11 +148,15 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blogName := q.Get("blog")
+	dataset, datasetOK := s.datasetForRequest(w, r)
+	if !datasetOK {
+		return
+	}
 	client := s.newHTTPClient()
 	sc := scanner.NewScanner(rss.NewFetcher(client), scraper.NewScraper(client))
 
 	if blogName != "" {
-		result, scanErr := sc.ScanBlogByNameWithOptions(r.Context(), s.db, blogName, scanOptions)
+		result, scanErr := sc.ScanBlogByNameWithOptionsInDataset(r.Context(), s.db, blogName, scanOptions, dataset)
 		if scanErr != nil {
 			s.writeScanError(w, scanErr)
 			return
@@ -151,7 +179,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blogs, err := s.db.ListBlogs(r.Context())
+	blogs, err := s.db.ListBlogsInDataset(r.Context(), dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -165,7 +193,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results, err := sc.ScanAllBlogsWithOptions(r.Context(), s.db, workers, scanOptions)
+	results, err := sc.ScanAllBlogsWithOptionsInDataset(r.Context(), s.db, workers, scanOptions, dataset)
 	if err != nil {
 		s.writeScanError(w, err)
 		return
@@ -204,6 +232,7 @@ func (s *Server) writeScanError(w http.ResponseWriter, err error) {
 func scanResultFromScanner(result scanner.ScanResult) ScanResult {
 	return ScanResult{
 		BlogName:    result.BlogName,
+		Dataset:     result.Dataset,
 		NewArticles: result.NewArticles,
 		TotalFound:  result.TotalFound,
 		Source:      result.Source,
@@ -233,7 +262,11 @@ func (s *Server) handleListArticles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
-	articles, blogNames, err := controller.GetArticles(r.Context(), s.db, showAll, q.Get("blog"), q.Get("category"), since, before)
+	dataset, datasetOK := s.datasetForRequest(w, r)
+	if !datasetOK {
+		return
+	}
+	articles, blogNames, err := controller.GetArticlesInDataset(r.Context(), s.db, showAll, q.Get("blog"), q.Get("category"), since, before, dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -272,6 +305,9 @@ func (s *Server) setArticleRead(w http.ResponseWriter, r *http.Request, read boo
 
 	already := article.IsRead == read
 	blogName := s.blogName(r.Context(), article.BlogID)
+	if blog, err := s.db.GetBlog(r.Context(), article.BlogID); err == nil && blog != nil {
+		article.Dataset = blog.Dataset
+	}
 	article.IsRead = read
 	status := "marked"
 	if read {
@@ -299,7 +335,11 @@ func (s *Server) handleReadAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blogName := q.Get("blog")
-	articles, blogNames, err := controller.GetArticles(r.Context(), s.db, false, blogName, "", nil, nil)
+	dataset, datasetOK := s.datasetForRequest(w, r)
+	if !datasetOK {
+		return
+	}
+	articles, blogNames, err := controller.GetArticlesInDataset(r.Context(), s.db, false, blogName, "", nil, nil, dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -313,7 +353,7 @@ func (s *Server) handleReadAll(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("confirmation required: pass yes=true to mark %d article(s) as read", len(articles)))
 		return
 	}
-	marked, err := controller.MarkAllArticlesRead(r.Context(), s.db, blogName)
+	marked, err := controller.MarkAllArticlesReadInDataset(r.Context(), s.db, blogName, dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return
@@ -336,7 +376,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_opml", fmt.Sprintf("parse OPML: %v", err))
 		return
 	}
-	added, skipped, err := controller.ImportOPML(r.Context(), s.db, bytes.NewReader(data))
+	dataset, datasetOK := s.datasetForRequest(w, r)
+	if !datasetOK {
+		return
+	}
+	added, skipped, err := controller.ImportOPMLInDataset(r.Context(), s.db, bytes.NewReader(data), dataset)
 	if err != nil {
 		s.writeControllerError(w, err)
 		return

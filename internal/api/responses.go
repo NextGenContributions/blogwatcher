@@ -22,6 +22,7 @@ type RemoveBlogResponse struct {
 // ScanResult describes the outcome of scanning one blog.
 type ScanResult struct {
 	BlogName    string `json:"blog_name"`
+	Dataset     string `json:"dataset"`
 	NewArticles int    `json:"new_articles"`
 	TotalFound  int    `json:"total_found"`
 	Source      string `json:"source"`
@@ -91,4 +92,10 @@ func newArticleResponse(article model.Article, blogName string, showDescriptions
 		article.Keywords = ""
 	}
 	return ArticleResponse{Article: article, BlogName: blogName}
+}
+
+// DatasetListResponse lists datasets (blog groupings) with tallies.
+type DatasetListResponse struct {
+	Datasets []model.DatasetInfo `json:"datasets"`
+	Count    int                 `json:"count"`
 }

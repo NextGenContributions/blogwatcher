@@ -31,6 +31,13 @@ type Config struct {
 	// that a limit supplied while descriptions are disabled is rejected.
 	DescriptionMaxChars           int
 	DescriptionMaxCharsConfigured bool
+	// Datasets is the allowlist of dataset names accepted in the `dataset`
+	// query parameter (and the add-blog body field). Empty means any dataset
+	// (including the unassigned '' bucket) is accepted.
+	Datasets []string
+	// DefaultDataset is applied when a request does not specify a dataset.
+	// Empty means unscoped (all datasets).
+	DefaultDataset string
 	// Logger receives request and error logs. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -74,6 +81,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 	s.mux.HandleFunc("GET /api/v1/version", s.handleVersion)
 
+	s.mux.HandleFunc("GET /api/v1/datasets", s.handleListDatasets)
 	s.mux.HandleFunc("GET /api/v1/blogs", s.handleListBlogs)
 	s.mux.HandleFunc("POST /api/v1/blogs", s.handleAddBlog)
 	s.mux.HandleFunc("DELETE /api/v1/blogs/{name}", s.handleRemoveBlog)

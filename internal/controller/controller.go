@@ -59,6 +59,13 @@ func validateHTTPURL(s string) error {
 }
 
 func AddBlog(ctx context.Context, db *storage.Database, name string, urlStr string, feedURL string, scrapeSelector string) (model.Blog, error) {
+	return AddBlogInDataset(ctx, db, name, urlStr, feedURL, scrapeSelector, "")
+}
+
+// AddBlogInDataset is AddBlog assigning the new blog to dataset. Name
+// uniqueness is checked within the dataset; URL uniqueness stays global so
+// the same feed cannot be tracked twice under different datasets.
+func AddBlogInDataset(ctx context.Context, db *storage.Database, name string, urlStr string, feedURL string, scrapeSelector string, dataset string) (model.Blog, error) {
 	if err := validateHTTPURL(urlStr); err != nil {
 		return model.Blog{}, err
 	}
@@ -68,7 +75,7 @@ func AddBlog(ctx context.Context, db *storage.Database, name string, urlStr stri
 		}
 	}
 
-	if existing, err := db.GetBlogByName(ctx, name); err != nil {
+	if existing, err := db.GetBlogByNameInDataset(ctx, name, dataset); err != nil {
 		return model.Blog{}, err
 	} else if existing != nil {
 		return model.Blog{}, BlogAlreadyExistsError{Field: "name", Value: name}
@@ -84,12 +91,18 @@ func AddBlog(ctx context.Context, db *storage.Database, name string, urlStr stri
 		URL:            urlStr,
 		FeedURL:        feedURL,
 		ScrapeSelector: scrapeSelector,
+		Dataset:        dataset,
 	}
 	return db.AddBlog(ctx, blog)
 }
 
 func RemoveBlog(ctx context.Context, db *storage.Database, name string) error {
-	blog, err := db.GetBlogByName(ctx, name)
+	return RemoveBlogInDataset(ctx, db, name, "")
+}
+
+// RemoveBlogInDataset removes the named blog, restricted to dataset when set.
+func RemoveBlogInDataset(ctx context.Context, db *storage.Database, name string, dataset string) error {
+	blog, err := db.GetBlogByNameInDataset(ctx, name, dataset)
 	if err != nil {
 		return err
 	}
@@ -101,9 +114,15 @@ func RemoveBlog(ctx context.Context, db *storage.Database, name string) error {
 }
 
 func GetArticles(ctx context.Context, db *storage.Database, showAll bool, blogName string, category string, since *time.Time, before *time.Time) ([]model.Article, map[int64]string, error) {
+	return GetArticlesInDataset(ctx, db, showAll, blogName, category, since, before, "")
+}
+
+// GetArticlesInDataset is GetArticles optionally restricted to dataset.
+// Returned articles carry their blog's Dataset.
+func GetArticlesInDataset(ctx context.Context, db *storage.Database, showAll bool, blogName string, category string, since *time.Time, before *time.Time, dataset string) ([]model.Article, map[int64]string, error) {
 	var blogID *int64
 	if blogName != "" {
-		blog, err := db.GetBlogByName(ctx, blogName)
+		blog, err := db.GetBlogByNameInDataset(ctx, blogName, dataset)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -118,7 +137,7 @@ func GetArticles(ctx context.Context, db *storage.Database, showAll bool, blogNa
 		categoryPtr = &category
 	}
 
-	articles, err := db.ListArticles(ctx, !showAll, blogID, categoryPtr, since, before)
+	articles, err := db.ListArticlesInDataset(ctx, !showAll, blogID, categoryPtr, since, before, dataset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,8 +146,13 @@ func GetArticles(ctx context.Context, db *storage.Database, showAll bool, blogNa
 		return nil, nil, err
 	}
 	blogNames := make(map[int64]string)
+	blogDatasets := make(map[int64]string, len(blogs))
 	for _, blog := range blogs {
 		blogNames[blog.ID] = blog.Name
+		blogDatasets[blog.ID] = blog.Dataset
+	}
+	for i := range articles {
+		articles[i].Dataset = blogDatasets[articles[i].BlogID]
 	}
 
 	return articles, blogNames, nil
@@ -152,9 +176,16 @@ func MarkArticleRead(ctx context.Context, db *storage.Database, articleID int64)
 }
 
 func MarkAllArticlesRead(ctx context.Context, db *storage.Database, blogName string) ([]model.Article, error) {
+	return MarkAllArticlesReadInDataset(ctx, db, blogName, "")
+}
+
+// MarkAllArticlesReadInDataset is MarkAllArticlesRead optionally restricted
+// to dataset (and to blogName when set).
+func MarkAllArticlesReadInDataset(ctx context.Context, db *storage.Database, blogName string, dataset string) ([]model.Article, error) {
 	var blogID *int64
+	resolvedDataset := dataset
 	if blogName != "" {
-		blog, err := db.GetBlogByName(ctx, blogName)
+		blog, err := db.GetBlogByNameInDataset(ctx, blogName, dataset)
 		if err != nil {
 			return nil, err
 		}
@@ -162,15 +193,17 @@ func MarkAllArticlesRead(ctx context.Context, db *storage.Database, blogName str
 			return nil, BlogNotFoundError{Name: blogName}
 		}
 		blogID = &blog.ID
+		resolvedDataset = blog.Dataset
 	}
 
-	articles, err := db.ListArticles(ctx, true, blogID, nil, nil, nil)
+	articles, err := db.ListArticlesInDataset(ctx, true, blogID, nil, nil, nil, dataset)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, article := range articles {
-		_, err := db.MarkArticleRead(ctx, article.ID)
+	for i := range articles {
+		articles[i].Dataset = resolvedDataset
+		_, err := db.MarkArticleRead(ctx, articles[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +213,11 @@ func MarkAllArticlesRead(ctx context.Context, db *storage.Database, blogName str
 }
 
 func ImportOPML(ctx context.Context, db *storage.Database, r io.Reader) (added int, skipped int, err error) {
+	return ImportOPMLInDataset(ctx, db, r, "")
+}
+
+// ImportOPMLInDataset is ImportOPML assigning imported blogs to dataset.
+func ImportOPMLInDataset(ctx context.Context, db *storage.Database, r io.Reader, dataset string) (added int, skipped int, err error) {
 	feeds, err := opml.Parse(r)
 	if err != nil {
 		return 0, 0, err
@@ -193,7 +231,7 @@ func ImportOPML(ctx context.Context, db *storage.Database, r io.Reader) (added i
 		if title == "" {
 			title = siteURL
 		}
-		_, err := AddBlog(ctx, db, title, siteURL, feed.FeedURL, "")
+		_, err := AddBlogInDataset(ctx, db, title, siteURL, feed.FeedURL, "", dataset)
 		if err != nil {
 			var alreadyExists BlogAlreadyExistsError
 			var invalidURL InvalidURLError

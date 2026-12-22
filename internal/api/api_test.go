@@ -145,6 +145,7 @@ func TestHealthVersionAndOpenAPI(t *testing.T) {
 		"/api/v1/articles/read-all":  {"post"},
 		"/api/v1/articles/{id}/read": {"put", "delete"},
 		"/api/v1/import":             {"post"},
+		"/api/v1/datasets":           {"get"},
 	}
 	for path, methods := range expected {
 		ops, ok := spec.Paths[path]

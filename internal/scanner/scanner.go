@@ -23,6 +23,7 @@ const (
 
 type ScanResult struct {
 	BlogName    string
+	Dataset     string
 	NewArticles int
 	TotalFound  int
 	Source      string
@@ -101,7 +102,7 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 			return s.fetcher.DiscoverFeedURL(ctx, blog.URL)
 		})
 		if err != nil {
-			return ScanResult{BlogName: blog.Name}, err
+			return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 		}
 		if discovered != "" {
 			feedURL = discovered
@@ -119,14 +120,14 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 		if err != nil {
 			// If there's a scraper fallback, try it before giving up.
 			if blog.ScrapeSelector == "" {
-				return ScanResult{BlogName: blog.Name}, err
+				return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 			}
 			// Try scraper as fallback.
 			scrapedArticles, scrapeErr := retryHTTP(ctx, func() ([]scraper.ScrapedArticle, error) {
 				return s.scraper.ScrapeBlog(ctx, blog.URL, blog.ScrapeSelector)
 			})
 			if scrapeErr != nil {
-				return ScanResult{BlogName: blog.Name}, fmt.Errorf("RSS: %w; Scraper: %w", err, scrapeErr)
+				return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, fmt.Errorf("RSS: %w; Scraper: %w", err, scrapeErr)
 			}
 			articles = convertScrapedArticles(blog.ID, scrapedArticles)
 			source = "scraper"
@@ -137,7 +138,7 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 			if blog.FeedURL != feedURL {
 				blog.FeedURL = feedURL
 				if err := db.UpdateBlog(ctx, blog); err != nil {
-					return ScanResult{BlogName: blog.Name}, err
+					return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 				}
 			}
 		}
@@ -146,7 +147,7 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 			return s.scraper.ScrapeBlog(ctx, blog.URL, blog.ScrapeSelector)
 		})
 		if err != nil {
-			return ScanResult{BlogName: blog.Name}, err
+			return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 		}
 		articles = convertScrapedArticles(blog.ID, scrapedArticles)
 		source = "scraper"
@@ -169,7 +170,7 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 
 	existing, err := db.GetExistingArticleURLs(ctx, urlList)
 	if err != nil {
-		return ScanResult{BlogName: blog.Name}, err
+		return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 	}
 
 	discoveredAt := time.Now()
@@ -186,17 +187,18 @@ func (s *Scanner) ScanBlogWithOptions(ctx context.Context, db *storage.Database,
 	if len(newArticles) > 0 {
 		count, err := db.AddArticlesBulk(ctx, newArticles)
 		if err != nil {
-			return ScanResult{BlogName: blog.Name}, err
+			return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 		}
 		newCount = count
 	}
 
 	if err := db.UpdateBlogLastScanned(ctx, blog.ID, time.Now()); err != nil {
-		return ScanResult{BlogName: blog.Name}, err
+		return ScanResult{BlogName: blog.Name, Dataset: blog.Dataset}, err
 	}
 
 	return ScanResult{
 		BlogName:    blog.Name,
+		Dataset:     blog.Dataset,
 		NewArticles: newCount,
 		TotalFound:  len(seenURLs),
 		Source:      source,
@@ -208,7 +210,13 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 }
 
 func (s *Scanner) ScanAllBlogsWithOptions(ctx context.Context, db *storage.Database, workers int, options Options) ([]ScanResult, error) {
-	blogs, err := db.ListBlogs(ctx)
+	return s.ScanAllBlogsWithOptionsInDataset(ctx, db, workers, options, "")
+}
+
+// ScanAllBlogsWithOptionsInDataset is ScanAllBlogsWithOptions restricted to
+// dataset; an empty dataset scans every blog.
+func (s *Scanner) ScanAllBlogsWithOptionsInDataset(ctx context.Context, db *storage.Database, workers int, options Options, dataset string) ([]ScanResult, error) {
+	blogs, err := db.ListBlogsInDataset(ctx, dataset)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +229,7 @@ func (s *Scanner) ScanAllBlogsWithOptions(ctx context.Context, db *storage.Datab
 					return nil, fmt.Errorf("scan %s: %w", blog.Name, scanErr)
 				}
 				result.BlogName = blog.Name
+				result.Dataset = blog.Dataset
 				result.Error = scanErr.Error()
 			}
 			results = append(results, result)
@@ -255,6 +264,7 @@ func (s *Scanner) ScanAllBlogsWithOptions(ctx context.Context, db *storage.Datab
 						return fmt.Errorf("scan %s: %w", item.Blog.Name, scanErr)
 					}
 					result.BlogName = item.Blog.Name
+					result.Dataset = item.Blog.Dataset
 					result.Error = scanErr.Error()
 				}
 				results[item.Index] = result
@@ -287,7 +297,13 @@ func (s *Scanner) ScanBlogByName(ctx context.Context, db *storage.Database, name
 }
 
 func (s *Scanner) ScanBlogByNameWithOptions(ctx context.Context, db *storage.Database, name string, options Options) (*ScanResult, error) {
-	blog, err := db.GetBlogByName(ctx, name)
+	return s.ScanBlogByNameWithOptionsInDataset(ctx, db, name, options, "")
+}
+
+// ScanBlogByNameWithOptionsInDataset is ScanBlogByNameWithOptions with the
+// blog lookup restricted to dataset when set.
+func (s *Scanner) ScanBlogByNameWithOptionsInDataset(ctx context.Context, db *storage.Database, name string, options Options, dataset string) (*ScanResult, error) {
+	blog, err := db.GetBlogByNameInDataset(ctx, name, dataset)
 	if err != nil {
 		return nil, err
 	}

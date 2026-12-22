@@ -4,6 +4,7 @@ import "time"
 
 type Blog struct {
 	ID             int64      `json:"id"`
+	Dataset        string     `json:"dataset"`
 	Name           string     `json:"name"`
 	URL            string     `json:"url"`
 	FeedURL        string     `json:"feed_url"`
@@ -13,6 +14,7 @@ type Blog struct {
 
 type Article struct {
 	ID             int64      `json:"id"`
+	Dataset        string     `json:"dataset,omitempty"`
 	BlogID         int64      `json:"blog_id"`
 	Title          string     `json:"title"`
 	URL            string     `json:"url"`
@@ -22,4 +24,14 @@ type Article struct {
 	Categories     []string   `json:"categories"`
 	Keywords       string     `json:"keywords,omitempty"`
 	Description    string     `json:"description,omitempty"`
+}
+
+// DatasetInfo summarises one dataset (a named grouping of blogs) in the
+// merged database. Dataset is the blog-level grouping, distinct from an
+// article's feed categories.
+type DatasetInfo struct {
+	Dataset  string `json:"dataset"`
+	Blogs    int    `json:"blogs"`
+	Articles int    `json:"articles"`
+	Unread   int    `json:"unread"`
 }

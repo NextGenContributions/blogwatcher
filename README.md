@@ -52,6 +52,8 @@ curl -s http://localhost:8080/openapi.json | jq .
 | — | `BLOGWATCHER_STORE_DESCRIPTIONS` | `false` | Default for the scan `store-descriptions` option |
 | — | `BLOGWATCHER_STORE_KEYWORDS` | `false` | Default for the scan `store-keywords` option |
 | — | `BLOGWATCHER_DESCRIPTION_MAX_CHARS` | `1000` | Default for the scan `description-max-chars` option (0 = unlimited; requires description storage) |
+| — | `BLOGWATCHER_DATASETS` | (any) | Comma-separated dataset allowlist (e.g. `hyperscalers,rivals,vendors`); unknown `dataset` values are rejected with 400 |
+| `--default-dataset` | `BLOGWATCHER_DEFAULT_DATASET` | (empty = all) | Dataset applied when a request does not specify one |
 
 ## API overview
 

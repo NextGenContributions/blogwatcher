@@ -123,7 +123,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "addBlog",
@@ -193,7 +204,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/v1/blogs/{name}": {
@@ -221,6 +243,15 @@
             "description": "Must be true; otherwise the API returns 400 confirmation_required.",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -337,6 +368,15 @@
               "type": "integer",
               "minimum": 0,
               "default": 1000
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -477,6 +517,15 @@
               "type": "boolean",
               "default": false
             }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -549,6 +598,15 @@
             "schema": {
               "type": "boolean",
               "default": false
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -802,6 +860,38 @@
               }
             }
           }
+        },
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "description": "Only this dataset (blog grouping, e.g. hyperscalers, rivals, vendors). Omit for all datasets, or the server default when BLOGWATCHER_DEFAULT_DATASET is set.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/datasets": {
+      "get": {
+        "summary": "List datasets with tallies",
+        "operationId": "listDatasets",
+        "tags": [
+          "datasets"
+        ],
+        "responses": {
+          "200": {
+            "description": "Dataset tallies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetListResponse"
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -812,12 +902,13 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "name",
-          "url",
+          "dataset",
           "feed_url",
+          "id",
+          "last_scanned",
+          "name",
           "scrape_selector",
-          "last_scanned"
+          "url"
         ],
         "properties": {
           "id": {
@@ -842,6 +933,10 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "dataset": {
+            "type": "string",
+            "description": "Dataset this blog belongs to ('' when unassigned)."
           }
         }
       },
@@ -907,6 +1002,10 @@
           "description": {
             "type": "string",
             "description": "First meaningful description/content paragraph; present only when stored and requested with show-descriptions=true"
+          },
+          "dataset": {
+            "type": "string",
+            "description": "Dataset of the article's blog."
           }
         }
       },
@@ -935,6 +1034,10 @@
           "scrape_selector": {
             "type": "string",
             "description": "Optional CSS selector for HTML scraping fallback"
+          },
+          "dataset": {
+            "type": "string",
+            "description": "Dataset to assign; overrides the server default, must match ?dataset= when both are given."
           }
         }
       },
@@ -1013,6 +1116,9 @@
             ]
           },
           "error": {
+            "type": "string"
+          },
+          "dataset": {
             "type": "string"
           }
         }
@@ -1206,6 +1312,47 @@
             "$ref": "#/components/schemas/ErrorDetail"
           }
         }
+      },
+      "DatasetInfo": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "type": "string"
+          },
+          "blogs": {
+            "type": "integer"
+          },
+          "articles": {
+            "type": "integer"
+          },
+          "unread": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dataset",
+          "blogs",
+          "articles",
+          "unread"
+        ]
+      },
+      "DatasetListResponse": {
+        "type": "object",
+        "properties": {
+          "datasets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetInfo"
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "datasets",
+          "count"
+        ]
       }
     }
   }

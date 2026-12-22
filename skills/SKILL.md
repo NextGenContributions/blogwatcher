@@ -15,25 +15,30 @@ Use the BlogWatcher HTTP API to track blogs, scan RSS/Atom feeds (and HTML fallb
 - Health: `GET /healthz` → `{"status":"ok"}`.
 - Version: `GET /api/v1/version` → `{"version":"1.0.0"}`.
 
+## Datasets
+
+One instance can hold several named **datasets** (blog groupings such as `hyperscalers`, `rivals`, `vendors` — not feed `category` tags). Switch with the `dataset` query parameter on blogs/scan/articles/read-all/import/delete-blog calls, e.g. `POST /api/v1/scan?dataset=rivals`. On `POST /api/v1/blogs` a `dataset` body field works too (a conflicting `?dataset=` is a 400). Omitting `dataset` means all datasets, or the server default (`BLOGWATCHER_DEFAULT_DATASET`) when configured. Discover datasets and their tallies via `GET /api/v1/datasets`. Blog, article, and scan-result objects carry a `dataset` field. Article read/unread by id needs no dataset (ids are unique across the merged database).
+
 ## Endpoints
 
 All responses are JSON. Errors are `{"error":{"code":"...","message":"..."}}`.
 
 - Add a blog: `POST /api/v1/blogs`
   Body: `{"name":"My Blog","url":"https://example.com","feed_url":"https://example.com/feed.xml","scrape_selector":"article h2 a"}` (only `name` and `url` required).
-- List blogs: `GET /api/v1/blogs`
+- List blogs: `GET /api/v1/blogs` (optional `?dataset=<name>`)
+- List datasets: `GET /api/v1/datasets`
 - Remove a blog: `DELETE /api/v1/blogs/{name}?yes=true` (`yes=true` required; omit it and the API returns `400 confirmation_required`).
-- Scan all blogs: `POST /api/v1/scan`
+- Scan all blogs: `POST /api/v1/scan` (optional `?dataset=<name>` scans only that dataset)
   Single blog: `POST /api/v1/scan?blog=My%20Blog`
   Options: `silent=true` returns `{"status":"done"}`, `workers=N` (default 8),
   `store-descriptions=true`, `store-keywords=true`, `description-max-chars=N`
   (default 1000, 0 unlimited; requires description storage).
-- List unread articles: `GET /api/v1/articles`
+- List unread articles: `GET /api/v1/articles` (optional `?dataset=<name>`)
   Options: `all=true`, `blog=My%20Blog`, `category=Engineering`, `since=YYYY-MM-DD` (inclusive), `before=YYYY-MM-DD` (exclusive),
   `show-descriptions=true`, `show-keywords=true` (stored metadata is omitted unless the matching show flag is set).
 - Mark an article read: `PUT /api/v1/articles/{id}/read`
 - Mark an article unread: `DELETE /api/v1/articles/{id}/read`
-- Mark all unread articles read: `POST /api/v1/articles/read-all?yes=true` (optionally `blog=My%20Blog`; `yes=true` is required when unread articles exist).
+- Mark all unread articles read: `POST /api/v1/articles/read-all?yes=true` (optionally `blog=My%20Blog` and/or `dataset=<name>`; `yes=true` is required when unread articles exist).
 - Import OPML: `POST /api/v1/import`
   Either multipart form with a `file` field (`-F file=@subscriptions.opml`) or raw XML body.
 

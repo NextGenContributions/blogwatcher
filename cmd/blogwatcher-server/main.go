@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,8 @@ type config struct {
 	storeKeywords             bool
 	descriptionMaxChars       int
 	descriptionMaxCharsSetEnv bool
+	datasets                  []string
+	defaultDataset            string
 }
 
 func envOr(key, fallback string) string {
@@ -87,6 +90,23 @@ func loadConfig() (config, error) {
 		cfg.descriptionMaxChars = parsed
 		cfg.descriptionMaxCharsSetEnv = true
 	}
+	for _, name := range strings.Split(os.Getenv("BLOGWATCHER_DATASETS"), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			cfg.datasets = append(cfg.datasets, name)
+		}
+	}
+	cfg.defaultDataset = strings.TrimSpace(os.Getenv("BLOGWATCHER_DEFAULT_DATASET"))
+	if cfg.defaultDataset != "" && len(cfg.datasets) > 0 {
+		allowed := false
+		for _, name := range cfg.datasets {
+			if name == cfg.defaultDataset {
+				allowed = true
+			}
+		}
+		if !allowed {
+			return cfg, fmt.Errorf("BLOGWATCHER_DEFAULT_DATASET %q is not in BLOGWATCHER_DATASETS %q", cfg.defaultDataset, os.Getenv("BLOGWATCHER_DATASETS"))
+		}
+	}
 	if cfg.descriptionMaxCharsSetEnv && !cfg.storeDescriptions {
 		return cfg, fmt.Errorf("BLOGWATCHER_DESCRIPTION_MAX_CHARS requires BLOGWATCHER_STORE_DESCRIPTIONS=true")
 	}
@@ -95,6 +115,7 @@ func loadConfig() (config, error) {
 	flag.StringVar(&cfg.dbPath, "db", cfg.dbPath, "Path to the SQLite database file (env: BLOGWATCHER_DB, default: ~/.blogwatcher-cli/blogwatcher-cli.db)")
 	flag.BoolVar(&cfg.unsafeClient, "unsafe-client", cfg.unsafeClient, "Disable SSRF protection (allow requests to private/loopback IPs) (env: BLOGWATCHER_UNSAFE_CLIENT)")
 	flag.IntVar(&cfg.workers, "workers", cfg.workers, "Default concurrent scan workers (env: BLOGWATCHER_WORKERS)")
+	flag.StringVar(&cfg.defaultDataset, "default-dataset", cfg.defaultDataset, "Dataset applied when a request does not specify one (env: BLOGWATCHER_DEFAULT_DATASET)")
 	flag.Parse()
 
 	if cfg.workers < 1 {
@@ -139,6 +160,8 @@ func run() error {
 		StoreKeywords:                 cfg.storeKeywords,
 		DescriptionMaxChars:           cfg.descriptionMaxChars,
 		DescriptionMaxCharsConfigured: cfg.descriptionMaxCharsSetEnv,
+		Datasets:                      cfg.datasets,
+		DefaultDataset:                cfg.defaultDataset,
 		Logger:                        logger,
 	})
 
