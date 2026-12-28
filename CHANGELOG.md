@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1] - 2026-12-28
+
+### Patch
+
+- chore(deps): update Go dependencies
+- ci: build and publish the OpenShell variant image
+
 ## [1.2.0] - 2026-12-22
 
 ### Minor
